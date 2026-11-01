@@ -192,6 +192,59 @@ Both functions return model objects that carry per-group fitted functions as wel
 train and test performance metrics including RMSE, R-squared, Pearson, Spearman, and
 Kendall correlations.
 
+### Natural cubic regression splines
+
+Spline fits are opt-in; polynomial defaults are unchanged:
+
+```julia
+growth_splines = Kora.fit_growth_spline_models(growth_groupings; n_knots=3)
+survival_splines = Kora.fit_survival_spline_models(survival_groupings; n_knots=3)
+```
+
+These fit least squares against natural-log diameter, using three **interior**
+training-quantile knots plus two training boundary knots. The log predictor is
+centred and scaled before fitting in Float64; predictions use stored Float32
+parameters. Duplicate/rank-deficient knots are reduced with a warning, down to a
+linear spline. Fewer than two distinct training diameters raises an error.
+Survival retains the existing per-row annualized bin responses and bin-count
+weighting; it does not apply a logistic link.
+
+Growth uses training-only range limits, the observed response below the minimum
+training diameter, and the training maximum growth cap. Both splines have natural
+linear tails. Spline growth additionally limits shrinkage to the current diameter
+to avoid negative colony sizes. Zero diameter produces zero growth/survival;
+negative or nonfinite diameters raise an error. Survival predictions are clamped
+to `[0, 1]`. These safeguards do not change existing polynomial callables.
+
+The file-processing APIs accept `model_family=:spline, n_knots=3`. The combined
+processor accepts `growth_model_family` and `survival_model_family` independently.
+Spline output filenames contain `_spline`, avoiding replacement of polynomial files.
+A supplied RNG is forwarded to spatial splitting. Updated EcoRRAP tables containing
+`growth_use_no_neg` but no `growth_use` use that flag, modelling usual growth
+without negative-growth transitions. An explicit existing `growth_use` is preserved.
+
+Spline JSON is version 2, and has a separate loader:
+
+```julia
+Kora.save_models(growth_splines, "growth_splines.json")
+gm = Kora.load_spline_models("growth_splines.json")
+```
+
+Each entry stores `type`, `name`, `dtype`, range limits, `basis`, `predictor`,
+`log_center`, `log_scale`, ordered boundary/interior `knots`, `coefficients`,
+`extrapolation`, and `constraints`. The basis ordering is intercept, scaled log
+diameter, then the natural truncated-power contrasts in knot order. Performance
+keeps the usual train/test metric arrays; nonfinite metrics round-trip as JSON
+`null`. Loaded splines can be passed explicitly to native `initialize_reef`.
+The version-1 polynomial loaders, bundled defaults and AOT/WASM entry points
+remain polynomial-only.
+
+For fair held-out comparisons, use identical data assignments and preprocessing
+for each family, training-defined survival bins, and
+`fit_growth_models(...; training_limits=true)` for the polynomial baseline.
+Existing growth performance fields assess next-year diameter, not growth-rate
+R-squared. Independent comparison scores should state their response and weighting.
+
 ## Saving and Loading Model Files
 
 ### Saving to JSON

@@ -5,7 +5,7 @@ Helper function to generate validation plots for survival models using Makie.
 """
 function Kora.viz.survival_performance_plots(
     groupings::OrderedDict,
-    model_fits::Kora.PolySurvivalModel;
+    model_fits::Kora.SurvivalModelCollection;
     target_groups::Vector{String}=Kora.TARGET_GROUPS,
     figsize=(1200, 400),
     save_path=nothing
@@ -159,7 +159,7 @@ Helper function to generate validation plots for growth models using Makie.
 """
 function Kora.viz.growth_performance_plots(
     groupings::OrderedDict,
-    model_fits::Kora.PolyGrowthModel;
+    model_fits::Kora.GrowthModelCollection;
     target_groups::Vector{String}=Kora.TARGET_GROUPS,
     figsize=(1200, 400),
     save_path=nothing,

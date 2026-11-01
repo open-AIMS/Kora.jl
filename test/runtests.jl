@@ -4,6 +4,8 @@ using DataFrames
 using Random
 using Statistics
 
+include("spline_models.jl")
+
 const RNG = Xoshiro(31173)
 const MODELS_AVAILABLE = !isnothing(Kora.growth_models) && !isnothing(Kora.survival_models)
 

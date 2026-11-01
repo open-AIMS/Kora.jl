@@ -9,7 +9,7 @@ Helper function to generate validation plots for survival models.
 """
 function Kora.viz.survival_performance_plots(
     groupings::OrderedDict,
-    model_fits::Kora.PolySurvivalModel;
+    model_fits::Kora.SurvivalModelCollection;
     target_groups::Vector{String}=Kora.TARGET_GROUPS
 )
     bin_id_col = Kora.BIN_ID
@@ -65,7 +65,7 @@ Helper function to generate validation plots for growth models.
 """
 function Kora.viz.growth_performance_plots(
     groupings::OrderedDict,
-    model_fits::Kora.PolyGrowthModel;
+    model_fits::Kora.GrowthModelCollection;
     target_groups::Vector{String}=Kora.TARGET_GROUPS
 )
     for group_id in 1:length(target_groups)
@@ -82,7 +82,7 @@ function Kora.viz.growth_performance_plots(
 
         model = model_fits[group_id]
         plt_train = scatterplot(yi; title=train_title)
-        lineplot!(plt_train, [model(Float64(i)) for i in xi])
+        lineplot!(plt_train, [Float32(i) + model(Float32(i)) for i in xi])
         xlabel!(plt_train, "Diameter [cm]")
         ylabel!(plt_train, "Diameter at t+1 [cm]")
 
@@ -95,7 +95,7 @@ function Kora.viz.growth_performance_plots(
         score_text = build_metric_display(model_fits.performance.test, group_id)
         test_title = "$(target_groups[group_id])\nTest Data\n$(score_text)"
         plt_test = scatterplot(yi; title=test_title, name="Observed")
-        lineplot!(plt_test, [model(Float64(i)) for i in xi], name="Model")
+        lineplot!(plt_test, [Float32(i) + model(Float32(i)) for i in xi], name="Model")
         xlabel!(plt_test, "Diameter [cm]")
         display(UnicodePlots.panel(plt_train) * UnicodePlots.panel(plt_test))
     end

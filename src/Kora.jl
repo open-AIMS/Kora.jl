@@ -25,7 +25,9 @@ include("corals/corals.jl")
 include("reefs/Model.jl")
 include("interface/observations.jl")
 include("interface/regressions.jl")
+include("interface/spline_regressions.jl")
 include("interface/model_io.jl")
+include("interface/spline_io.jl")
 include("interface/create_models.jl")
 include("viz/viz.jl")
 
@@ -85,6 +87,11 @@ export
 export
     fit_growth_models,
     fit_survival_models
+
+export NaturalCubicSpline, SplineGrowthFunction, SplineSurvivalFunction,
+    SplineGrowthModel, SplineSurvivalModel,
+    fit_growth_spline_models, fit_survival_spline_models,
+    load_spline_models, load_spline_models_from_string, model_description
 
 # Methods for calibration
 export

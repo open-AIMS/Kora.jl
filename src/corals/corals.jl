@@ -17,5 +17,6 @@ const GROUP_NAMES = [
 include("FunctionalModels.jl")
 include("growth_model.jl")
 include("mortality_model.jl")
+include("spline_models.jl")
 include("recruitment.jl")
 include("size_classes.jl")

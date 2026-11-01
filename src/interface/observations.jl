@@ -320,6 +320,10 @@ function standardize_ecorrap_data!(df::DataFrame)::DataFrame
 
     # Normalise use-flag columns to Bool: parquet may emit native Bool (true/false)
     # or legacy String ("yes"/"no") depending on the source pipeline/vintage.
+    if :growth_use ∉ propertynames(df) && :growth_use_no_neg ∈ propertynames(df)
+        @info "Using growth_use_no_neg as growth_use (usual growth without negative transitions)"
+        df[!, :growth_use] = copy(df[!, :growth_use_no_neg])
+    end
     for col in (:growth_use, :survival_use)
         col in propertynames(df) || continue
         raw = df[!, col]

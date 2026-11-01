@@ -13,6 +13,9 @@ Fit polynomial growth models to grouped coral data.
   train/test split column produced by `get_growth_entries`.
 - `degree` : Degree of the polynomial fitted to `log(diam)` vs `growth_rate`
   (default: 2).
+- `training_limits` : Use training rows only for maximum diameter/growth limits
+  (default: `false`, retaining the legacy whole-group limits). Set to `true`
+  for held-out model comparisons.
 
 # Returns
 A `PolyGrowthModel` containing one fitted function per
@@ -22,7 +25,7 @@ functional group and train/test performance metrics for all [`ALL_METRICS`](@ref
 [`fit_survival_models`](@ref), [`save_models`](@ref)
 """
 function fit_growth_models(
-    groupings::OrderedDict{String,DataFrame}; degree::Int=2
+    groupings::OrderedDict{String,DataFrame}; degree::Int=2, training_limits::Bool=false
 )::PolyGrowthModel
     models = PolyGrowthFunction{Float32,Polynomial{Float32,:x}}[]
 
@@ -47,7 +50,8 @@ function fit_growth_models(
         m = Polynomial(Float32.(coeffs(curve_fit(Polynomial, log.(xi), yi, degree))), :x)
 
         # Create growth function, passing in the maximum observed size and growth
-        model = PolyGrowthFunction(xi, yi, m, maximum(df.diam), maximum(df.growth_rate))
+        limits_df = training_limits ? sub_df : df
+        model = PolyGrowthFunction(xi, yi, m, maximum(limits_df.diam), maximum(limits_df.growth_rate))
         prediction = model.(xi)
         push!(models, model)
 

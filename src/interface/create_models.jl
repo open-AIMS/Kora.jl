@@ -33,6 +33,11 @@ end
 
 Process EcoRRAP data to create growth models for coral functional groups.
 
+Set `model_family=:spline, n_knots=3` to fit natural cubic regression splines
+instead of polynomials. Polynomial behavior and filenames remain the default;
+spline files include `_spline` and require `load_spline_models`. A supplied
+`rng` is forwarded to the train/test splitter.
+
 # Arguments
 - `ecorrap_data_file::String`: Path to the EcoRRAP CSV data file
 - `functional_group_file::String`: Path to the functional group mapping CSV file
@@ -65,6 +70,8 @@ function process_growth_models(
     region::String="offshore_central",
     reef::Union{String,Nothing}=nothing,
     degree::Int64=2,
+    model_family::Symbol=:polynomial,
+    n_knots::Int=3,
     plot_validation::Bool=false,
     save_model::Bool=true,
     output_dir::String=".",
@@ -73,6 +80,8 @@ function process_growth_models(
     seed::Int64=101,
     rng::Union{AbstractRNG,Nothing}=nothing
 )
+    model_family in (:polynomial, :spline) ||
+        throw(ArgumentError("model_family must be :polynomial or :spline"))
     # Set up random number generator if not provided
     if isnothing(rng)
         rng = Random.seed!(seed)
@@ -112,12 +121,14 @@ function process_growth_models(
     # Organize functional groups
     @info "Organizing functional groups for region: $region"
     growth_groupings = organize_functional_groups(
-        target_groups, functional_group_map, growth_gdf, region; reef, n_bins
+        target_groups, functional_group_map, growth_gdf, region; reef, n_bins, rng
     )
 
     # Fit models
-    @info "Fitting growth models (degree=$degree)..."
-    growth_fits = Kora.fit_growth_models(growth_groupings; degree=degree)
+    @info "Fitting growth models..." model_family degree n_knots
+    growth_fits = model_family == :polynomial ?
+        Kora.fit_growth_models(growth_groupings; degree=degree) :
+        Kora.fit_growth_spline_models(growth_groupings; n_knots)
 
     # Generate validation plots if requested and extension is available
     if plot_validation && (length(methods(Kora.viz.growth_performance_plots)) > 0)
@@ -131,7 +142,8 @@ function process_growth_models(
         if !isnothing(reef)
             fn *= "_$(reef)"
         end
-        _save_growth_model(growth_fits, output_dir; fn="$(fn)_growth_models", region=region)
+        suffix = model_family == :spline ? "_spline" : ""
+        _save_growth_model(growth_fits, output_dir; fn="$(fn)_growth$(suffix)_models", region=region)
     end
 
     @info "Growth model processing complete!"
@@ -157,6 +169,11 @@ end
     )
 
 Process EcoRRAP data to create survival models for coral functional groups.
+
+Set `model_family=:spline, n_knots=3` to fit natural cubic regression splines
+instead of polynomials. Both families fit annualized training size-bin survival
+estimates, not logistic regressions. Spline files include `_spline` and require
+`load_spline_models`. A supplied `rng` is forwarded to the train/test splitter.
 
 # Arguments
 - `ecorrap_data_file::String`: Path to the EcoRRAP CSV data file
@@ -191,6 +208,8 @@ function process_survival_models(
     region::String="offshore_central",
     reef::Union{String,Nothing}=nothing,
     degree::Int=2,
+    model_family::Symbol=:polynomial,
+    n_knots::Int=3,
     save_model::Bool=true,
     output_dir::String=".",
     plot_validation::Bool=true,
@@ -199,6 +218,8 @@ function process_survival_models(
     seed::Int=101,
     rng::Union{AbstractRNG,Nothing}=nothing
 )
+    model_family in (:polynomial, :spline) ||
+        throw(ArgumentError("model_family must be :polynomial or :spline"))
     # Set up random number generator
     if rng === nothing
         rng = Random.seed!(seed)
@@ -234,12 +255,14 @@ function process_survival_models(
     # Organize functional groups
     @info "Organizing functional groups for region: $region"
     surv_groupings = organize_functional_groups(
-        target_groups, functional_group_map, survival_gdf, region; reef, n_bins
+        target_groups, functional_group_map, survival_gdf, region; reef, n_bins, rng
     )
 
     # Fit models
-    @info "Fitting survival models (degree=$degree)..."
-    surv_fits = Kora.fit_survival_models(surv_groupings; degree=degree)
+    @info "Fitting survival models..." model_family degree n_knots
+    surv_fits = model_family == :polynomial ?
+        Kora.fit_survival_models(surv_groupings; degree=degree) :
+        Kora.fit_survival_spline_models(surv_groupings; n_knots)
 
     # Generate validation plots if requested and extension is available
     if plot_validation && (length(methods(Kora.viz.survival_performance_plots)) > 0)
@@ -255,8 +278,9 @@ function process_survival_models(
         if !isnothing(reef)
             fn *= "_$(reef)"
         end
+        suffix = model_family == :spline ? "_spline" : ""
         _save_survival_model(
-            surv_fits, output_dir; fn="$(fn)_survival_models", region=region
+            surv_fits, output_dir; fn="$(fn)_survival$(suffix)_models", region=region
         )
     end
 
@@ -276,6 +300,9 @@ end
         reef=nothing,
         growth_degree::Int=2,
         survival_degree::Int=2,
+        growth_model_family::Symbol=:polynomial,
+        survival_model_family::Symbol=:polynomial,
+        n_knots::Int=3,
         save_models::Bool=true,
         output_dir::String=".",
         plot_validation::Bool=false,
@@ -286,6 +313,9 @@ end
 
 Process EcoRRAP data to create both growth and survival models for coral functional groups.
 This function combines the individual model creation functions for convenience.
+
+Use `growth_model_family=:spline` and/or `survival_model_family=:spline`,
+with `n_knots=3`, to opt into spline fits independently for each behavior.
 
 # Arguments
 - `ecorrap_data_file::String`: Path to the EcoRRAP CSV data file
@@ -325,6 +355,9 @@ function process_ecorrap_models(
     reef=nothing,
     growth_degree::Int=2,
     survival_degree::Int=2,
+    growth_model_family::Symbol=:polynomial,
+    survival_model_family::Symbol=:polynomial,
+    n_knots::Int=3,
     seed::Int=101,
     save_models::Bool=true,
     output_dir::String=".",
@@ -333,6 +366,9 @@ function process_ecorrap_models(
     n_bins=15,
     rng::AbstractRNG=Random.GLOBAL_RNG
 )
+    growth_model_family in (:polynomial, :spline) &&
+        survival_model_family in (:polynomial, :spline) ||
+        throw(ArgumentError("Model families must be :polynomial or :spline"))
     # Set up shared random number generator
     Random.seed!(rng, seed)
 
@@ -345,6 +381,8 @@ function process_ecorrap_models(
         region=region,
         reef=reef,
         degree=growth_degree,
+        model_family=growth_model_family,
+        n_knots=n_knots,
         seed=seed,
         save_model=save_models,
         output_dir=output_dir,
@@ -360,6 +398,8 @@ function process_ecorrap_models(
         region=region,
         reef=reef,
         degree=survival_degree,
+        model_family=survival_model_family,
+        n_knots=n_knots,
         seed=seed,
         save_model=save_models,
         output_dir=output_dir,
@@ -391,7 +431,7 @@ end
 Helper function to save growth model to disk.
 """
 function _save_growth_model(
-    growth_fits::PolyGrowthModel, output_dir::String;
+    growth_fits::GrowthModelCollection, output_dir::String;
     fn::String="growth_models", region::String=""
 )::Nothing
     growth_path = _make_filepath(output_dir, fn)
@@ -406,7 +446,7 @@ end
 Helper function to save survival model to disk.
 """
 function _save_survival_model(
-    surv_fits::PolySurvivalModel, output_dir::String;
+    surv_fits::SurvivalModelCollection, output_dir::String;
     fn::String="survival_models", region::String=""
 )::Nothing
     survival_path = _make_filepath(output_dir, fn)
@@ -421,7 +461,7 @@ end
 Helper function to save both models to disk.
 """
 function _save_models(
-    growth_fits::PolyGrowthModel, surv_fits::PolySurvivalModel,
+    growth_fits::GrowthModelCollection, surv_fits::SurvivalModelCollection,
     output_dir::Union{String,Nothing}; region::String=""
 )::Nothing
     _save_growth_model(growth_fits, output_dir; region=region)
