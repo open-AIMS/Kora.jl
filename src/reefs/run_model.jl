@@ -1,3 +1,52 @@
+# Optional forced juvenile state (data assimilation / diagnostic runs). `nothing` leaves the original path untouched.
+_check_forced_juveniles(::Nothing, n_ts::Int, n_locs::Int, n_grps::Int) = nothing
+function _check_forced_juveniles(m::AbstractMatrix{<:Integer}, n_ts::Int, n_locs::Int, n_grps::Int)
+    n_locs == 1 || throw(ArgumentError("forced_juveniles supports a single location only"))
+    size(m) == (n_ts, n_grps) ||
+        throw(DimensionMismatch("forced_juveniles must be (n_timesteps, n_groups)"))
+    all(>=(0), m) || throw(ArgumentError("forced_juveniles must be non-negative counts"))
+    return nothing
+end
+
+_check_forced_juvenile_log(::Nothing, _, ::Int, ::Int) = nothing
+function _check_forced_juvenile_log(log::AbstractArray{<:Integer,3}, forced, n_ts::Int, n_grps::Int)
+    isnothing(forced) && throw(ArgumentError("forced_juvenile_log requires forced_juveniles"))
+    size(log) == (n_ts, n_grps, 2) ||
+        throw(DimensionMismatch("forced_juvenile_log must be (n_timesteps, n_groups, 2)"))
+    return nothing
+end
+
+"""
+Set the number of wild colonies with diameter < `max_diameter` to exactly `target`: surplus colonies are removed at
+random; a shortfall is filled with new colonies drawn from the recruit size distribution (truncated normal,
+which must lie below `max_diameter`). Wild dhw tolerance statistics are left as carried forward.
+Returns `(added, removed)` colony counts.
+"""
+function _top_up_juveniles!(
+    reef_state::ReefState, ts::Int, loc::Int, grp::Int, target::Int, max_diameter::Float32,
+    recruit_μ::Float32, recruit_σ::Float32, rng::AbstractRNG
+)::NTuple{2,Int}
+    pop = reef_state.wild_population[ts, loc, grp]
+    juvenile_idx = findall(<(max_diameter), pop)
+    n_juv = length(juvenile_idx)
+    added = 0
+    removed = 0
+    if n_juv > target
+        Random.shuffle!(rng, juvenile_idx)
+        keep = trues(length(pop))
+        for k in 1:(n_juv - target)
+            keep[juvenile_idx[k]] = false
+        end
+        reef_state.wild_population[ts, loc, grp] = pop[keep]
+        removed = n_juv - target
+    elseif n_juv < target
+        new_colonies = rand_truncated_normal(rng, recruit_μ, recruit_σ, 0.5f0, 2.5f0, target - n_juv)
+        reef_state.wild_population[ts, loc, grp] = vcat(pop, new_colonies)
+        added = target - n_juv
+    end
+    return (added, removed)
+end
+
 # Per-group lookup for the recruitment fraction: scalars apply to all groups.
 _group_recruitment(x::AbstractVector, grp::Integer) = @inbounds x[grp]
 _group_recruitment(x, ::Integer) = x
@@ -149,6 +198,16 @@ so calling `run_model!` a second time on the same object produces a fresh result
   group (e.g. a regional disturbance whose effect differs by group thermal tolerance), or a
   [`ToleranceDamageMultiplier`](@ref), which judges each event against the group's current (evolving)
   thermal tolerance during the run.
+- `forced_juveniles` : Optional `(n_timesteps, n_groups)` matrix of non-negative integer counts (single location
+  only; default `nothing`: original behaviour). Natural recruitment is switched off. At the end of each timestep
+  `ts >= 2` (after growth and the space cap) the number of wild colonies with diameter below
+  `forced_juvenile_max_diameter` is set to `forced_juveniles[ts, grp]`: surplus colonies are removed at random and any
+  shortfall is filled with new colonies drawn from the recruit size distribution. Row 1 is ignored (the initial
+  population is the caller's). Tolerance statistics are carried forward, not updated, by added colonies.
+- `forced_juvenile_max_diameter` : Juvenile diameter limit in cm (default `5.0`).
+- `forced_juvenile_log` : Optional `(n_timesteps, n_groups, 2)` integer array, filled in place with the number of colonies
+  the top-up added (`[ts, grp, 1]`) and removed (`[ts, grp, 2]`) at each timestep (rows without a top-up stay as passed).
+  Requires `forced_juveniles`; default `nothing`.
 - `rng` : Random number generator. Use `Random.default_rng()` for standard
     runs (default: `Random.GLOBAL_RNG`).
 
@@ -168,6 +227,9 @@ function run_model!(
     founder_dhw_tol_std::Vector{Float32}=founder_dhw_tolerance_std(),
     h²::Float32=0.3f0,
     recruit_multiplier::Union{Nothing,AbstractVector{<:Real},AbstractMatrix{<:Real},ToleranceDamageMultiplier}=nothing,
+    forced_juveniles::Union{Nothing,AbstractMatrix{<:Integer}}=nothing,
+    forced_juvenile_max_diameter::Float32=5.0f0,
+    forced_juvenile_log::Union{Nothing,AbstractArray{<:Integer,3}}=nothing,
     rng::AbstractRNG=Random.GLOBAL_RNG
 )::Nothing
     dhw = Matrix{Float32}(env_conditions[:, :, At(:dhw)].data)
@@ -175,7 +237,9 @@ function run_model!(
         reef_state, dhw;
         recruits=recruits, self_seed=self_seed, deploy_dhw_tol=deploy_dhw_tol,
         founder_dhw_tol_std=founder_dhw_tol_std, h²=h²,
-        recruit_multiplier=recruit_multiplier, rng=rng
+        recruit_multiplier=recruit_multiplier, forced_juveniles=forced_juveniles,
+        forced_juvenile_max_diameter=forced_juvenile_max_diameter,
+        forced_juvenile_log=forced_juvenile_log, rng=rng
     )
 end
 
@@ -188,6 +252,9 @@ function run_model!(
     founder_dhw_tol_std::Vector{Float32}=founder_dhw_tolerance_std(),
     h²::Float32=0.3f0,
     recruit_multiplier::Union{Nothing,AbstractVector{<:Real},AbstractMatrix{<:Real},ToleranceDamageMultiplier}=nothing,
+    forced_juveniles::Union{Nothing,AbstractMatrix{<:Integer}}=nothing,
+    forced_juvenile_max_diameter::Float32=5.0f0,
+    forced_juvenile_log::Union{Nothing,AbstractArray{<:Integer,3}}=nothing,
     rng::AbstractRNG=Random.GLOBAL_RNG
 )::Nothing
     reset!(reef_state)
@@ -197,6 +264,8 @@ function run_model!(
     n_grps::Int64 = n_groups(reef_state)
 
     _check_recruit_multiplier(recruit_multiplier, n_timesteps(reef_state), n_locs, n_grps)
+    _check_forced_juveniles(forced_juveniles, n_timesteps(reef_state), n_locs, n_grps)
+    _check_forced_juvenile_log(forced_juvenile_log, forced_juveniles, n_timesteps(reef_state), n_grps)
 
     # Assumed proportion of larvae contributing to coral recruitment
     recruitment_proportion = recruits
@@ -343,7 +412,8 @@ function run_model!(
             # Note this is natural recruitment. Deployments are handled separately.
             all_pop = total_population(reef_state, prev_ts, loc)
             avail_d_for_recruitment = all_pop < total_possible_colonies[loc]
-            if avail_d_for_recruitment
+            # With forced juveniles, natural recruitment is switched off: the juvenile class is set from data below.
+            if avail_d_for_recruitment && isnothing(forced_juveniles)
                 available_space = max(carrying_cap[loc] - total_covers[loc], 0.0)
                 prod = (prod / reef_state.carrying_capacity[loc]) * available_space
                 # n% of produced larvae arrive and a proportion (based on available area)
@@ -540,6 +610,21 @@ function run_model!(
                 for grp in 1:n_grps
                     reef_state.wild_population[ts, loc, grp] .*= scale
                     reef_state.deployed_population[ts, loc, grp] .*= scale
+                end
+            end
+        end
+
+        # Forced juvenile state: after growth and the space cap, set the number of wild colonies below
+        # `forced_juvenile_max_diameter` to the supplied count for this timestep (row 1 = initial population, not forced).
+        if !isnothing(forced_juveniles)
+            for loc in 1:n_locs, grp in 1:n_grps
+                added, removed = _top_up_juveniles!(
+                    reef_state, ts, loc, grp, Int(forced_juveniles[ts, grp]),
+                    forced_juvenile_max_diameter, recruit_μ, recruit_σ, rng
+                )
+                if !isnothing(forced_juvenile_log)
+                    forced_juvenile_log[ts, grp, 1] = added
+                    forced_juvenile_log[ts, grp, 2] = removed
                 end
             end
         end
