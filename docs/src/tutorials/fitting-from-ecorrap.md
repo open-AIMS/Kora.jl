@@ -176,6 +176,52 @@ to its corresponding DataFrame, with a train/test split already applied.
 
 ## Fitting the Models
 
+### Colony-interval GP and boosted hazard models
+
+The study-local checkout additionally exposes `fit_gp_hazard` and
+`fit_evotree_hazard`. These accept **already selected training** vectors of
+initial diameter (cm), binary survival and observation duration (years). They
+do not create partitions, re-map taxa or convert photo-transect cover to survival.
+
+```julia
+gp = Kora.fit_gp_hazard(diameter_train, survived_train, years_train;
+    lambda=100.0, n_knots=20)
+trees = Kora.fit_evotree_hazard(diameter_train, survived_train, years_train;
+    max_depth=2, nrounds=100, seed=20261103)
+predictions = Kora.predict_hazard(gp, diameter_test, years_test)
+```
+
+Both fit the same Bernoulli interval-death likelihood:
+`P(survive) = exp(-years * exp(log_annual_hazard(diameter)))`.
+The GP is an unconstrained, reduced-rank integrated-Wiener MAP size effect,
+not a squared-exponential GP or an HMC posterior sampler. Scaling/knots use
+training data only. Its natural-spline tails extrapolate linearly in log size.
+The trees use a custom CPU gradient/Hessian hook for this exact likelihood,
+not ordinary classification, Poisson regression or post-fit recalibration.
+Duration offsets remain in the training cache; saved tree predictions represent
+annual log hazard. The adapter uses EvoTrees **0.20.0** internal interfaces,
+pins that version and refuses an unvalidated version. It does not mutate
+EvoTrees' global loss registry or change its standard losses.
+
+No pooled-data diameter cap or artificial survival probability clamp is
+applied. `predict_hazard` returns `annual`, `interval`, `log_hazard`,
+`outside_training_support` and `numerical_probability_boundary`. Callers must
+report these diagnostics and use the log-hazard likelihood when scoring extreme
+probabilities. Unsupported training/convergence raises `HazardFitFailure`;
+invalid inputs raise `ArgumentError`. Neither method manufactures uncertainty:
+the study driver supplies training-only block tuning and whole-plot bootstrap
+bands, conditional on the selected hyperparameters.
+
+Individual fitted hazards are callable annual-survival functions for positive
+diameters; zero diameter returns zero as in the existing simulation API.
+`IntervalSurvivalModel(names, fitted_functions)` supplies an
+`AbstractCoralBehavior` collection to `initialize_reef`. The collection must
+follow the simulation's functional-group order. These objects are not supported
+by the existing polynomial JSON/AOT or spline-version-2 loaders. The study keeps
+trusted local Julia serializations together with source/environment hashes;
+do not load unknown/untrusted serializations or claim cross-version portability.
+Simulation initialization and external observation matching remain separate work.
+
 Once the groupings are prepared, the fitting step is straightforward.
 
 ```julia
@@ -193,6 +239,15 @@ train and test performance metrics including RMSE, R-squared, Pearson, Spearman,
 Kendall correlations.
 
 ### Natural cubic regression splines
+
+Reef-specific fitting holds out entire composite plots when only one site is
+available, using `(reef, site_code, habitat_type, depth_cat, plot)` as identity.
+At least two plots with complete identifiers are required. If colony IDs are
+present, colonies recorded across plots are rejected. There is no random-row
+fallback. Multi-site data retains the existing site-blocked split. This applies
+to both polynomial and spline processing; annualized survival targets are unchanged.
+Previously saved reef-specific fits and validation figures must be regenerated
+to use the new assignments.
 
 Spline fits are opt-in; polynomial defaults are unchanged:
 
@@ -215,6 +270,10 @@ linear tails. Spline growth additionally limits shrinkage to the current diamete
 to avoid negative colony sizes. Zero diameter produces zero growth/survival;
 negative or nonfinite diameters raise an error. Survival predictions are clamped
 to `[0, 1]`. These safeguards do not change existing polynomial callables.
+
+Scalar spline prediction accumulates basis contributions directly, without
+temporary arrays, including in the linear tails. This optimization preserves
+the Float32 accumulation order, stored parameters and JSON format.
 
 The file-processing APIs accept `model_family=:spline, n_knots=3`. The combined
 processor accepts `growth_model_family` and `survival_model_family` independently.

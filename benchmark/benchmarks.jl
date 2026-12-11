@@ -74,6 +74,17 @@ end
 # --- Component benchmarks ---
 SUITE["components"] = BenchmarkGroup()
 
+for n_knots in (0, 3)
+    for (label, diameter) in (("interior", 10.0f0), ("lower_tail", 0.1f0), ("upper_tail", 100.0f0))
+        SUITE["components"]["spline_$(n_knots)_$(label)"] = @benchmarkable begin
+            spline($diameter)
+        end setup = begin
+            x = Float32.(exp.(range(0, 4; length=100)))
+            spline = Kora._fit_natural_spline(x, sin.(log.(x)); n_knots=$n_knots)
+        end
+    end
+end
+
 SUITE["components"]["cover_cm_to_m2"] = @benchmarkable begin
     Kora.cover_cm_to_m2.(diams)
 end setup = begin

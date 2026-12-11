@@ -5,7 +5,8 @@ using LinearAlgebra: rank
 
 Regression spline in centred/scaled natural-log diameter. `knots` includes
 the two boundary knots; `coefficients` follows the basis ordering in
-`_natural_basis`. Evaluation outside the boundaries uses the natural linear tails.
+`_natural_basis`. Scalar prediction evaluates that basis without temporary arrays.
+Evaluation outside the boundaries uses the natural linear tails.
 """
 struct NaturalCubicSpline
     log_center::Float32
@@ -41,10 +42,27 @@ end
 function (s::NaturalCubicSpline)(x::Float32)::Float32
     z = (log(x) - s.log_center) / s.log_scale
     boundary = clamp(z, first(s.knots), last(s.knots))
-    prediction = sum(_natural_basis(boundary, s.knots) .* s.coefficients)
-    if z != boundary
-        prediction += (z - boundary) *
-            sum(_natural_derivative(boundary, s.knots) .* s.coefficients)
+    coefficients = s.coefficients
+    prediction = coefficients[1] + boundary * coefficients[2]
+    extrapolating = z != boundary
+    derivative = 0.0f0 * coefficients[1] + coefficients[2]
+    if length(s.knots) > 2
+        upper = last(s.knots)
+        reference = s.knots[end - 1]
+        upper_distance = max(boundary - upper, 0.0f0)
+        h(k) = (max(boundary - k, 0.0f0)^3 - upper_distance^3) / (upper - k)
+        dh(k) = 3.0f0 * (max(boundary - k, 0.0f0)^2 - upper_distance^2) / (upper - k)
+        reference_value = h(reference)
+        reference_derivative = extrapolating ? dh(reference) : 0.0f0
+        for i in 1:(length(s.knots) - 2)
+            prediction += (h(s.knots[i]) - reference_value) * coefficients[i + 2]
+            if extrapolating
+                derivative += (dh(s.knots[i]) - reference_derivative) * coefficients[i + 2]
+            end
+        end
+    end
+    if extrapolating
+        prediction += (z - boundary) * derivative
     end
     return prediction
 end

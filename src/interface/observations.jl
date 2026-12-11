@@ -474,6 +474,42 @@ function organize_functional_groups(
     return groupings
 end
 
+const SPATIAL_PLOT_COLUMNS = [:reef, :site_code, :habitat_type, :depth_cat, :plot]
+
+function _spatial_split_blocks(df, site_col::Symbol)
+    site_col in propertynames(df) ||
+        throw(ArgumentError("Spatial splitting requires column $site_col"))
+    any(ismissing, df[!, site_col]) &&
+        throw(ArgumentError("Spatial splitting requires nonmissing $site_col"))
+    if length(unique(df[!, site_col])) >= 2
+        return df[!, site_col]
+    end
+    missing_columns = setdiff(SPATIAL_PLOT_COLUMNS, propertynames(df))
+    isempty(missing_columns) ||
+        throw(ArgumentError("Single-site spatial splitting requires plot columns: $(join(missing_columns, ", "))"))
+    for column in SPATIAL_PLOT_COLUMNS
+        any(ismissing, df[!, column]) &&
+            throw(ArgumentError("Plot blocking requires nonmissing $column"))
+    end
+    blocks = Tuple.(eachrow(df[:, SPATIAL_PLOT_COLUMNS]))
+    length(unique(blocks)) >= 2 ||
+        throw(ArgumentError("Spatial splitting requires at least two distinct plots within a single site"))
+    if :colony_id in propertynames(df)
+        any(ismissing, df.colony_id) &&
+            throw(ArgumentError("Cannot verify plot blocking with missing colony_id"))
+        colony_blocks = Dict{Tuple,Tuple}()
+        for (i, row) in enumerate(eachrow(df))
+            key = (row.reef, row.colony_id)
+            if haskey(colony_blocks, key) && colony_blocks[key] != blocks[i]
+                throw(ArgumentError("Colony $key spans spatial plots; reconcile colony/plot identities before splitting"))
+            end
+            colony_blocks[key] = blocks[i]
+        end
+    end
+    @info "Single-site data: splitting by composite spatial plot" n_blocks=length(unique(blocks))
+    return blocks
+end
+
 """
     train_test_split!(df::DataFrame, n_bins::Int; site_col::Symbol=:site_code, rng::AbstractRNG=Random.default_rng())
 
@@ -481,6 +517,11 @@ Split coral demographic data into training and test sets using spatially blocked
 
 To avoid pseudoreplication and spatial autocorrelation, the split is performed at the site level (defined by `site_col`).
 Approximately 60% of sites are assigned to the training set and 40% to the test set.
+For single-site data, entire plots are held out instead, identified by
+`(reef, site_code, habitat_type, depth_cat, plot)`. Repeated observations within
+each plot stay together. Missing plot identifiers, fewer than two plots, or a
+colony recorded across plots raise an error; no observation-level fallback is used.
+The annualization and size-bin estimation procedure is unchanged.
 
 The function then ensures that each size bin (created via `adaptive_min_sample_binning`) contains observations
 in both the training and test sets. If a bin is empty in either set, it is merged with its neighbor
@@ -518,11 +559,12 @@ function train_test_split!(
     site_col::Symbol=:site_code,
     rng::AbstractRNG=Random.default_rng()
 )
+    blocks = _spatial_split_blocks(df, site_col)
     obs_per_bin = nrow(df) ÷ n_bins
     df[!, BIN_ID] = adaptive_min_sample_binning(df.logdiam, obs_per_bin)
 
     # Spatial split: split by site to avoid pseudoreplication
-    sites = unique(df[!, site_col])
+    sites = unique(blocks)
     n_sites = length(sites)
 
     # Initialize class columns
@@ -534,23 +576,11 @@ function train_test_split!(
     df[!, TEST_CLASS_STD_ID] .= 0.0
 
     # Assign observations to train/test based on site
-    local train_mask, test_mask
-    if n_sites >= 2
-        # Clamp to [1, n_sites-1] so both sets are always non-empty
-        n_train_sites = clamp(floor(Int64, n_sites * 0.6), 1, n_sites - 1)
-        train_sites = sample(rng, sites, n_train_sites; replace=false)
-        test_sites = setdiff(sites, train_sites)
-        train_mask = df[!, site_col] .∈ Ref(train_sites)
-        test_mask = df[!, site_col] .∈ Ref(test_sites)
-    else
-        # Only 1 site — fall back to observation-level split
-        n = nrow(df)
-        n_train = max(1, floor(Int64, n * 0.6))
-        train_idx = sort(sample(rng, 1:n, n_train; replace=false))
-        train_mask = falses(n)
-        train_mask[train_idx] .= true
-        test_mask = .!train_mask
-    end
+    n_train_sites = clamp(floor(Int64, n_sites * 0.6), 1, n_sites - 1)
+    train_sites = sample(rng, sites, n_train_sites; replace=false)
+    test_sites = setdiff(sites, train_sites)
+    train_mask = blocks .∈ Ref(train_sites)
+    test_mask = blocks .∈ Ref(test_sites)
 
     df[train_mask, TRAIN_CLASS] .= df[train_mask, BIN_ID]
     df[test_mask, TEST_CLASS] .= df[test_mask, BIN_ID]

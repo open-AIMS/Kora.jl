@@ -22,6 +22,7 @@ end
 include("stats.jl")
 include("metrics.jl")
 include("corals/corals.jl")
+include("corals/interval_hazard.jl")
 include("reefs/Model.jl")
 include("interface/observations.jl")
 include("interface/regressions.jl")
@@ -92,6 +93,10 @@ export NaturalCubicSpline, SplineGrowthFunction, SplineSurvivalFunction,
     SplineGrowthModel, SplineSurvivalModel,
     fit_growth_spline_models, fit_survival_spline_models,
     load_spline_models, load_spline_models_from_string, model_description
+
+export IntegratedWienerHazard, EvoTreeHazard, IntervalSurvivalModel, HazardFitFailure,
+    fit_gp_hazard, fit_evotree_hazard, predict_hazard, cloglog_terms,
+    annual_survival!, annual_survival_f64, outside_training_support
 
 # Methods for calibration
 export

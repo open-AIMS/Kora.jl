@@ -1,3 +1,118 @@
+# Per-group lookup for the recruitment fraction: scalars apply to all groups.
+_group_recruitment(x::AbstractVector, grp::Integer) = @inbounds x[grp]
+_group_recruitment(x, ::Integer) = x
+
+"""
+    ToleranceDamageMultiplier(n_locs, n_grps; floor_value, hold_years, recovery_years, lag_years, hold_exponent)
+
+State-dependent larval-supply multiplier for `run_model!` (keyword `recruit_multiplier`): a regional heat disturbance whose
+severity is judged against each group's CURRENT thermal tolerance, `reef_state.wild_dhw_tolerances[:, loc, grp, 1]` (the mean),
+which bleaching selection and recruitment update during the run. No fitted parameters.
+
+Per location and group the state is `damage` D in `[0, 1 - floor_value]` (the multiplier is `1 - D`) and `hold_left`.
+The DHW of year `e = ts - lag_years` acts at `ts` (the event's onset), as the DHW actually experienced, `dhw * depth_coeff`,
+against the tolerance in force before that event, `wild_dhw_tolerances[max(e - 1, 1), loc, grp, 1]`:
+`s = min(1, experienced / tolerance)`, event damage `d = (1 - floor_value) * s`. Each timestep, in this order:
+  1. a remaining hold counts down; when none remains, damage falls by `(1 - floor_value) / (recovery_years - hold_years + 1)`
+     (fixed rate, independent of severity);
+  2. if the event is STRONGER than the damage still remaining (`d > D`), the hold becomes at least
+     `max(1, round(hold_years * s^hold_exponent))` years; a weaker event leaves the hold as is, so it only delays recovery;
+  3. damage accumulates, `D <- min(1 - floor_value, D + d)`.
+A full-strength event (`s = 1`) gives `floor_value` for `hold_years` years from onset and a linear ramp to 1 at
+`recovery_years` after onset. The value at `ts` uses only information from timesteps `<= ts - lag_years`.
+Plain `Float64` arrays and loops (juliac --trim=safe compatible).
+"""
+struct ToleranceDamageMultiplier
+    floor_value::Float64
+    hold_years::Int
+    recovery_years::Int
+    lag_years::Int
+    hold_exponent::Float64
+    damage::Matrix{Float64}
+    hold_left::Matrix{Int}
+end
+
+function ToleranceDamageMultiplier(
+    n_locs::Integer, n_grps::Integer;
+    floor_value::Real, hold_years::Integer, recovery_years::Integer, lag_years::Integer,
+    hold_exponent::Real=1.0
+)
+    0 <= floor_value <= 1 || throw(ArgumentError("floor_value must be in [0, 1]"))
+    hold_years >= 1 || throw(ArgumentError("hold_years must be at least 1"))
+    recovery_years >= hold_years || throw(ArgumentError("recovery_years must be >= hold_years"))
+    lag_years >= 0 || throw(ArgumentError("lag_years must be non-negative"))
+    hold_exponent > 0 || throw(ArgumentError("hold_exponent must be positive"))
+    return ToleranceDamageMultiplier(
+        Float64(floor_value), Int(hold_years), Int(recovery_years), Int(lag_years), Float64(hold_exponent),
+        zeros(Float64, n_locs, n_grps), zeros(Int, n_locs, n_grps)
+    )
+end
+
+# One year for one location and group. `has_event` is false before the first forced year. Returns the multiplier.
+function _damage_step!(
+    m::ToleranceDamageMultiplier, loc::Int, grp::Int, has_event::Bool, experienced_dhw::Float64, tolerance::Float64
+)::Float64
+    maximum_damage = 1.0 - m.floor_value
+    recovery_rate = maximum_damage / (m.recovery_years - m.hold_years + 1)
+    damage = m.damage[loc, grp]
+    hold_left = m.hold_left[loc, grp]
+    hold_left > 0 && (hold_left -= 1)
+    hold_left == 0 && (damage = max(0.0, damage - recovery_rate))
+    if has_event
+        severity = tolerance > 0.0 ? min(1.0, experienced_dhw / tolerance) : (experienced_dhw > 0.0 ? 1.0 : 0.0)
+        event_damage = maximum_damage * severity
+        if event_damage > 0.0
+            if event_damage > damage
+                hold_event = max(1, round(Int, m.hold_years * severity^m.hold_exponent))
+                hold_left = max(hold_left, hold_event)
+            end
+            damage = min(maximum_damage, damage + event_damage)
+        end
+    end
+    m.damage[loc, grp] = damage
+    m.hold_left[loc, grp] = hold_left
+    return 1.0 - damage
+end
+
+# Optional larval-supply scaling for `run_model!`. Each helper is a separate method on a concrete argument type, so
+# the call is resolved statically (juliac --trim=safe compatible: no abstract containers, no runtime type tests in the
+# per-timestep loop). `nothing` scales by exactly 1f0, which leaves the original arithmetic bit-for-bit unchanged.
+_check_recruit_multiplier(::Nothing, n_ts::Int, n_locs::Int, n_grps::Int) = nothing
+function _check_recruit_multiplier(m::AbstractVector{<:Real}, n_ts::Int, n_locs::Int, n_grps::Int)
+    length(m) == n_ts ||
+        throw(DimensionMismatch("recruit_multiplier must have one entry per timestep"))
+    return nothing
+end
+function _check_recruit_multiplier(m::AbstractMatrix{<:Real}, n_ts::Int, n_locs::Int, n_grps::Int)
+    size(m) == (n_ts, n_grps) ||
+        throw(DimensionMismatch("recruit_multiplier matrix must be (n_timesteps, n_groups)"))
+    return nothing
+end
+function _check_recruit_multiplier(m::ToleranceDamageMultiplier, n_ts::Int, n_locs::Int, n_grps::Int)
+    size(m.damage) == (n_locs, n_grps) ||
+        throw(DimensionMismatch("ToleranceDamageMultiplier was built for a different (n_locs, n_groups)"))
+    fill!(m.damage, 0.0)
+    fill!(m.hold_left, 0)
+    return nothing
+end
+
+@inline _recruit_scale(::Nothing, ts::Int, loc::Int, grp::Int, reef_state, dhw, depth_coeffs)::Float32 = 1.0f0
+@inline _recruit_scale(m::AbstractVector{<:Real}, ts::Int, loc::Int, grp::Int, reef_state, dhw, depth_coeffs)::Float32 =
+    Float32(m[ts])
+@inline _recruit_scale(m::AbstractMatrix{<:Real}, ts::Int, loc::Int, grp::Int, reef_state, dhw, depth_coeffs)::Float32 =
+    Float32(m[ts, grp])
+function _recruit_scale(
+    m::ToleranceDamageMultiplier, ts::Int, loc::Int, grp::Int, reef_state, dhw, depth_coeffs
+)::Float32
+    event = ts - m.lag_years
+    if event >= 1
+        experienced = Float64(dhw[event, loc]) * Float64(depth_coeffs[loc])
+        tolerance = Float64(reef_state.wild_dhw_tolerances[max(event - 1, 1), loc, grp, 1])
+        return Float32(_damage_step!(m, loc, grp, true, experienced, tolerance))
+    end
+    return Float32(_damage_step!(m, loc, grp, false, 0.0, 1.0))
+end
+
 """
     run_model!(
         reef_state::ReefState,
@@ -22,11 +137,18 @@ so calling `run_model!` a second time on the same object produces a fresh result
 - `env_conditions` : Environmental forcing data. Must cover the same number of
   timesteps and locations as `reef_state`.
 - `recruits` : Fraction of local larval production that successfully recruits to
-  the reef each timestep (default: `0.06`).
+  the reef each timestep (default: `0.06`). Either a scalar applied to every
+  functional group or a vector with one value per group (length `n_groups`).
 - `self_seed` : Fraction of recruitment attributed to self-seeding from the
   local population (default: `0.3`).
 - `h²` : Narrow-sense heritability applied by the breeder's equation to each
   recruit cohort's tolerance (default: `0.3`).
+- `recruit_multiplier` : Optional non-negative scaling of larval supply (default `nothing`: no
+  scaling, original behaviour). Either a vector with one factor per timestep, applied to every
+  functional group, or a matrix of size `(n_timesteps, n_groups)` with one factor per timestep and
+  group (e.g. a regional disturbance whose effect differs by group thermal tolerance), or a
+  [`ToleranceDamageMultiplier`](@ref), which judges each event against the group's current (evolving)
+  thermal tolerance during the run.
 - `rng` : Random number generator. Use `Random.default_rng()` for standard
     runs (default: `Random.GLOBAL_RNG`).
 
@@ -45,13 +167,15 @@ function run_model!(
     deploy_dhw_tol::Float32=0.0f0,
     founder_dhw_tol_std::Vector{Float32}=founder_dhw_tolerance_std(),
     h²::Float32=0.3f0,
+    recruit_multiplier::Union{Nothing,AbstractVector{<:Real},AbstractMatrix{<:Real},ToleranceDamageMultiplier}=nothing,
     rng::AbstractRNG=Random.GLOBAL_RNG
 )::Nothing
     dhw = Matrix{Float32}(env_conditions[:, :, At(:dhw)].data)
     return run_model!(
         reef_state, dhw;
         recruits=recruits, self_seed=self_seed, deploy_dhw_tol=deploy_dhw_tol,
-        founder_dhw_tol_std=founder_dhw_tol_std, h²=h², rng=rng
+        founder_dhw_tol_std=founder_dhw_tol_std, h²=h²,
+        recruit_multiplier=recruit_multiplier, rng=rng
     )
 end
 
@@ -63,6 +187,7 @@ function run_model!(
     deploy_dhw_tol::Float32=0.0f0,
     founder_dhw_tol_std::Vector{Float32}=founder_dhw_tolerance_std(),
     h²::Float32=0.3f0,
+    recruit_multiplier::Union{Nothing,AbstractVector{<:Real},AbstractMatrix{<:Real},ToleranceDamageMultiplier}=nothing,
     rng::AbstractRNG=Random.GLOBAL_RNG
 )::Nothing
     reset!(reef_state)
@@ -71,9 +196,15 @@ function run_model!(
     n_locs::Int64 = n_locations(reef_state)
     n_grps::Int64 = n_groups(reef_state)
 
+    _check_recruit_multiplier(recruit_multiplier, n_timesteps(reef_state), n_locs, n_grps)
+
     # Assumed proportion of larvae contributing to coral recruitment
     recruitment_proportion = recruits
     self_seeding_proportion = self_seed
+    recruitment_proportion isa AbstractVector && length(recruitment_proportion) != n_grps &&
+        throw(DimensionMismatch(
+            "recruits has $(length(recruitment_proportion)) entries but the reef has $n_grps groups"
+        ))
 
     # Deployment per group
     # Assuming a 200m study area, this comes to ~7 deployments per m²
@@ -204,7 +335,9 @@ function run_model!(
 
             # Scale recruitment by cover proportion
             prod = larval_production(reef_state, maturity_thresholds, prev_ts, loc, grp)
-            prod = prod * self_seeding_proportion * recruitment_proportion
+            prod = prod * self_seeding_proportion * _group_recruitment(recruitment_proportion, grp)
+            # Optional per-timestep scaling of larval supply (e.g. regional disturbance years); `nothing` leaves the original path.
+            prod = prod * _recruit_scale(recruit_multiplier, ts, loc, grp, reef_state, dhw, depth_coeffs)
 
             # Only allow recruitment if density threshold has not been reached
             # Note this is natural recruitment. Deployments are handled separately.
