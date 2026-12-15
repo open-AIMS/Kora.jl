@@ -18,10 +18,10 @@ Kora uses an annual timestep. Each run covers a configurable number of years, ty
 
 Within each timestep the following operations are applied in order.
 
-1. Bleaching mortality is applied based on the DHW value for that location and year.
-2. Background survival is applied, removing colonies stochastically according to size-dependent survival curves.
-3. Surviving colonies grow according to polynomial growth functions.
-4. New recruits are added to each location based on larval production from mature colonies.
+1. New recruits are added to each location based on larval production from mature colonies (spawning and recruitment occur around October/November).
+2. Bleaching mortality is applied based on the DHW value for that location and year (marine heatwaves typically occur January to March).
+3. Background survival is applied, removing colonies stochastically according to size-dependent survival curves (most background mortality accrues over the remainder of the year).
+4. Surviving colonies grow according to growth functions.
 
 The five functional groups represented in the bundled models are tabular Acropora, corymbose Acropora, branching non-Acropora, small massives, and large massives.
 
