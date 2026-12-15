@@ -7,6 +7,7 @@ using Statistics
 include("spline_models.jl")
 include("spatial_splitting.jl")
 include("interval_hazard.jl")
+include("mlp_survival_tests.jl")
 
 const RNG = Xoshiro(31173)
 const MODELS_AVAILABLE = !isnothing(Kora.growth_models) && !isnothing(Kora.survival_models)

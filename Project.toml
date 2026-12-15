@@ -36,6 +36,7 @@ Makie = "ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a"
 NCDatasets = "85f8d34a-cbdd-5861-8df4-14fed0d494ab"
 Oxygen = "df9a0d86-3283-4920-82dc-4555fc0d1d8b"
 Parquet2 = "98572fba-bba0-415d-956f-fa77e587d26d"
+SafeTensors = "eeda0dda-7046-4914-a807-2495fc7abb89"
 Term = "22787eb5-b846-44ae-b979-8e399b8463ab"
 UUIDs = "cf7118a7-6976-5b1a-9a39-7adc72f591a4"
 UnicodePlots = "b8865327-cd53-5732-bb35-84acbb429228"
@@ -45,6 +46,7 @@ ArrowExt = "Arrow"
 MakieExt = "Makie"
 OxygenExt = ["Oxygen", "HTTP", "UUIDs", "NCDatasets"]
 Parquet2Ext = "Parquet2"
+SafeTensorsExt = "SafeTensors"
 UnicodePlotsExt = ["UnicodePlots", "Term"]
 
 [compat]
@@ -73,6 +75,7 @@ Parquet2 = "0.2.33"
 Polynomials = "4"
 PrecompileSignatures = "3"
 PrecompileTools = "1"
+SafeTensors = "1"
 Statistics = "1.11"
 StatsBase = "0.34.6"
 StatsFuns = "1.5"
