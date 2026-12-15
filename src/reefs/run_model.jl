@@ -124,9 +124,8 @@ function run_model!(
         # Diameters for entire population including recruits
         with_recruits = pop_buffer[pop_buffer .> 0.0f0]
 
-        # Background mortality
-        # TODO: apply location specific survival scaler
-        apply_survival!(reef_state, grp, with_recruits, rng)
+        # Order of events: recruitment -> bleaching mortality (S_E) ->
+        # background mortality (S_B) -> growth.
 
         # Bleaching mortality — Vector{Float32} copy avoids SubArray (WasmTarget incompatible)
         tols = @inbounds Vector{Float32}([
@@ -143,20 +142,27 @@ function run_model!(
         reef_state.wild_dhw_tolerances[1, loc, grp, 1] = new_mean
         reef_state.wild_dhw_tolerances[1, loc, grp, 2] = new_std
 
+        # Background mortality (applied after bleaching)
+        # TODO: apply location specific survival scaler
+        apply_survival!(reef_state, grp, with_recruits, rng)
+
         # Deployed-population bleaching mortality — separate pool, separate
         # tolerance stats (σ shared with wild; only the mean differs).
         deployed_diams = deployed_population(reef_state, 1, loc, grp)
         if !isempty(deployed_diams)
             deployed_diams_copy = copy(deployed_diams)
-            apply_survival!(reef_state, grp, deployed_diams_copy, rng)
             deployed_tols = Vector{Float32}([
                 reef_state.deployed_dhw_tolerances[1, loc, grp, 1],
                 reef_state.wild_dhw_tolerances[1, loc, grp, 2]
             ])
+
             deployed_new_mean, _deployed_new_std, _deployed_area_lost = bleaching_mortality!(
                 deployed_diams_copy, dhw[1, loc], depth_coeffs[loc], deployed_tols, grp
             )
             reef_state.deployed_dhw_tolerances[1, loc, grp, 1] = deployed_new_mean
+
+            # Background mortality (applied after bleaching)
+            apply_survival!(reef_state, grp, deployed_diams_copy, rng)
             update_deployed_sample!(
                 reef_state, 1, loc, grp, deployed_diams_copy[deployed_diams_copy .> 0.0f0]
             )
@@ -275,9 +281,8 @@ function run_model!(
             # Diameters for entire population including recruits
             with_recruits = pop_buffer[pop_buffer .> 0.0f0]
 
-            # Background mortality
-            # TODO: apply location specific survival scaler
-            apply_survival!(reef_state, grp, with_recruits, rng)
+            # Order of events: recruitment -> bleaching mortality (S_E) ->
+            # background mortality (S_B) -> growth.
 
             # Bleaching mortality — Vector{Float32} copy avoids SubArray (WasmTarget incompatible)
             tols = @inbounds Vector{Float32}([
@@ -294,6 +299,10 @@ function run_model!(
             reef_state.wild_dhw_tolerances[ts, loc, grp, 1] = new_mean
             reef_state.wild_dhw_tolerances[ts, loc, grp, 2] = new_std
 
+            # Background mortality (applied after bleaching)
+            # TODO: apply location specific survival scaler
+            apply_survival!(reef_state, grp, with_recruits, rng)
+
             # Deployed-population bleaching mortality — separate pool,
             # separate tolerance stats (σ shared with wild; only the mean
             # differs). Merge in any cohort deployed at this exact `ts`
@@ -306,15 +315,19 @@ function run_model!(
             fresh_deployed_diams = deployed_population(reef_state, ts, loc, grp)
             if !isempty(prev_deployed_diams) || !isempty(fresh_deployed_diams)
                 deployed_diams_copy = vcat(prev_deployed_diams, fresh_deployed_diams)
-                apply_survival!(reef_state, grp, deployed_diams_copy, rng)
                 deployed_tols = Vector{Float32}([
                     reef_state.deployed_dhw_tolerances[ts, loc, grp, 1],
                     reef_state.wild_dhw_tolerances[ts, loc, grp, 2]
                 ])
+
                 deployed_new_mean, _deployed_new_std, _deployed_area_lost = bleaching_mortality!(
                     deployed_diams_copy, dhw[ts, loc], depth_coeffs[loc], deployed_tols, grp
                 )
+
                 reef_state.deployed_dhw_tolerances[ts, loc, grp, 1] = deployed_new_mean
+
+                # Background mortality (applied after bleaching)
+                apply_survival!(reef_state, grp, deployed_diams_copy, rng)
                 update_deployed_sample!(
                     reef_state, ts, loc, grp, deployed_diams_copy[deployed_diams_copy .> 0.0f0]
                 )

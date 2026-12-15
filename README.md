@@ -15,7 +15,7 @@ Kora models five coral functional groups across an arbitrary reef area:
 - Small massives
 - Large massives
 
-Each timestep (annual) applies growth, bleaching mortality, background mortality, and larval recruitment. Simulations can be run as single trajectories or as ensembles for parameter uncertainty analysis. Coral restoration via nursery-raised deployment is supported.
+Each timestep (annual) applies larval recruitment, bleaching mortality, background mortality, and growth (in that order). Simulations can be run as single trajectories or as ensembles for parameter uncertainty analysis. Coral restoration via nursery-raised deployment is supported.
 
 Key processes:
 
