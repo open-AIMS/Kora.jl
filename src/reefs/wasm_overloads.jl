@@ -620,7 +620,7 @@ function _wasm_run_ensemble!(
 
     for i in 1:n_ensemble
         params_i = ensemble_params[:, i]
-        set_population!(reef_state, params_i)
+        set_population!(reef_state, params_i; rng=rng)
         run_model!(reef_state, dhw, 0.06f0, 0.3f0, deploy_dhw_tol, rng)
         _collect_member!(ec, egc, ejc, ewdt, reef_state, i, n_ts, n_locs, n_grps)
     end

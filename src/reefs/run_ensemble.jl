@@ -140,7 +140,8 @@ function run_ensemble!(
         params = ensemble_params[:, i]
         set_population!(
             reef_state, params;
-            init_dhw_tol_mean=init_dhw_tol_mean, init_dhw_tol_std=init_dhw_tol_std
+            init_dhw_tol_mean=init_dhw_tol_mean, init_dhw_tol_std=init_dhw_tol_std,
+            rng=rng
         )
         if length(params) == 6 + 5 * 7
             # Part 5 v2 size-class case: set_population! already dispatched to
