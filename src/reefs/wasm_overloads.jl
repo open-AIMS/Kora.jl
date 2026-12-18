@@ -164,8 +164,10 @@ function initialize_reef(
     location_scalers = fill(1.0f0, 2, n_locs, n_grps)
     wild_population = Array{Vector{Float32},3}(undef, n_timesteps, n_locs, n_grps)
     deployed_population = Array{Vector{Float32},3}(undef, n_timesteps, n_locs, n_grps)
-    wild_population .= [Float32[]]
-    deployed_population .= [Float32[]]
+    for i in eachindex(wild_population)
+        wild_population[i] = Float32[]
+        deployed_population[i] = Float32[]
+    end
     deployment_times = zeros(Float32, n_timesteps, n_locs, n_grps)
     wild_dhw_tol = zeros(Float32, n_timesteps, n_locs, n_grps, 2)
     deployed_dhw_tol = zeros(Float32, n_timesteps, n_locs, n_grps, 2)
@@ -275,7 +277,10 @@ function run_model!(
     inflection_points = growth_inflection_point()
     maturity_thresholds = mature_size_thresholds()
 
-    recruits = fill(Float32[], n_locs, n_grps)
+    recruits = Matrix{Vector{Float32}}(undef, n_locs, n_grps)
+    for i in eachindex(recruits)
+        recruits[i] = Float32[]
+    end
     depth_coeffs = depth_coefficient.(reef_state.depths)
     pop_buffer = reef_state._pop_buffer
 
@@ -339,7 +344,10 @@ function run_model!(
         update_wild_sample!(reef_state, 1, loc, grp, _wasm_positive_copy(with_recruits))
     end
 
-    recruits = fill(Float32[], n_locs, n_grps)
+    recruits = Matrix{Vector{Float32}}(undef, n_locs, n_grps)
+    for i in eachindex(recruits)
+        recruits[i] = Float32[]
+    end
 
     for ts in timesteps[2:end]
         prev_ts = ts - 1

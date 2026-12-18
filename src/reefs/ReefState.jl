@@ -526,8 +526,11 @@ function initialize_reef(;
     wild_population = Array{Vector{Float32},3}(undef, n_timesteps, n_locs, n_groups)
     deployed_population = Array{Vector{Float32},3}(undef, n_timesteps, n_locs, n_groups)
 
-    wild_population .= [Float32[]]
-    deployed_population .= [Float32[]]
+    # Each cell gets its own vector (avoid aliasing one shared empty vector)
+    for i in eachindex(wild_population)
+        wild_population[i] = Float32[]
+        deployed_population[i] = Float32[]
+    end
     deployment_times = zeros(Float32, n_timesteps, n_locs, n_groups)
 
     wild_dhw_tol = zeros(Float32, n_timesteps, n_locs, n_groups, 2)

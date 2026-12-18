@@ -93,7 +93,10 @@ function run_model!(
     inflection_points = growth_inflection_point()
     maturity_thresholds = mature_size_thresholds()
 
-    recruits = fill(Float32[], n_locs, n_grps)
+    recruits = Matrix{Vector{Float32}}(undef, n_locs, n_grps)
+    for i in eachindex(recruits)
+        recruits[i] = Float32[]
+    end
     depth_coeffs = depth_coefficient.(reef_state.depths)
     pop_capacity = length(reef_state._pop_buffer)
 
@@ -178,7 +181,10 @@ function run_model!(
         update_wild_sample!(reef_state, 1, loc, grp, compact_positive!(with_recruits))
     end
 
-    recruits = fill(Float32[], n_locs, n_grps)  # Create cache
+    recruits = Matrix{Vector{Float32}}(undef, n_locs, n_grps)  # Create cache
+    for i in eachindex(recruits)
+        recruits[i] = Float32[]
+    end
 
     # TODO: Refactor into `run_timestep()`
     for ts in timesteps[2:end]
