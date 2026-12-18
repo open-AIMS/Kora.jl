@@ -93,12 +93,20 @@ function run_model!(
     inflection_points = growth_inflection_point()
     maturity_thresholds = mature_size_thresholds()
 
-    recruits = fill(Float32[], n_locs, n_grps)
+    recruits = Matrix{Vector{Float32}}(undef, n_locs, n_grps)
+    for i in eachindex(recruits)
+        recruits[i] = Float32[]
+    end
     depth_coeffs = depth_coefficient.(reef_state.depths)
-    pop_buffer = reef_state._pop_buffer
+    pop_capacity = length(reef_state._pop_buffer)
 
     # Clear any existing results
     reset!(reef_state)
+
+    # Tracks whether any deployed corals exist yet (equivalent to the previous per-call
+    # `!all(iszero, deployed_population)` scan, without the O(N) cost). Set to true
+    # whenever `deploy_corals!` is called below.
+    has_deployments = false
 
     # Deploy scheduled corals at ts = 1 (outplanted corals are mature and can
     # reproduce immediately). Must happen before the mortality pass below so
@@ -107,6 +115,7 @@ function run_model!(
         if reef_state.deployment_times[1, loc, grp] > 0
             n_deploy = Int64(reef_state.deployment_times[1, loc, grp])
             deploy_corals!(reef_state, 1, loc, n_deploy, grp; rng=rng)
+            has_deployments = true
             new_mean = reef_state.wild_dhw_tolerances[1, loc, grp, 1] + deploy_dhw_tol
             reef_state.deployed_dhw_tolerances[1, loc, grp, 1] = new_mean
         end
@@ -115,14 +124,10 @@ function run_model!(
     # Apply initial bleaching mortality (for ts = 1)
     # TODO: Abstract into separate callable method
     for loc in 1:n_locs, grp in 1:n_grps
-        pop_buffer .= 0.0f0  # Reset buffer
-
-        fill_wild_population_buffer!(
-            reef_state, 1, loc, grp, recruits[loc, grp], pop_buffer
-        )
-
         # Diameters for entire population including recruits
-        with_recruits = pop_buffer[pop_buffer .> 0.0f0]
+        with_recruits = wild_with_recruits(
+            reef_state, 1, loc, grp, recruits[loc, grp], pop_capacity
+        )
 
         # Order of events: recruitment -> bleaching mortality (S_E) ->
         # background mortality (S_B) -> growth.
@@ -164,7 +169,7 @@ function run_model!(
             # Background mortality (applied after bleaching)
             apply_survival!(reef_state, grp, deployed_diams_copy, rng)
             update_deployed_sample!(
-                reef_state, 1, loc, grp, deployed_diams_copy[deployed_diams_copy .> 0.0f0]
+                reef_state, 1, loc, grp, compact_positive!(deployed_diams_copy)
             )
         end
 
@@ -173,13 +178,13 @@ function run_model!(
         # total_probs = cyclone_probs  # TODO: Add other probabilities
         # survivors_mask = rand(length(p_sample)) .> total_probs
 
-        update_pop_cache!(reef_state, with_recruits, loc)
-
-        next_pop = reef_state._pop_cache[loc, :]
-        update_wild_sample!(reef_state, 1, loc, grp, next_pop[next_pop .> 0.0])
+        update_wild_sample!(reef_state, 1, loc, grp, compact_positive!(with_recruits))
     end
 
-    recruits = fill(Float32[], n_locs, n_grps)  # Create cache
+    recruits = Matrix{Vector{Float32}}(undef, n_locs, n_grps)  # Create cache
+    for i in eachindex(recruits)
+        recruits[i] = Float32[]
+    end
 
     # TODO: Refactor into `run_timestep()`
     for ts in timesteps[2:end]
@@ -226,7 +231,8 @@ function run_model!(
                 )
                 update_coral_tolerances!(
                     reef_state, ts, loc, grp, n_loc_recruits;
-                    h²=h², founder_dhw_tol_std=founder_dhw_tol_std
+                    h²=h², founder_dhw_tol_std=founder_dhw_tol_std,
+                    has_deployments=has_deployments
                 )
             else
                 # Copy previous tolerance when no recruits (no Breeder's equation applied)
@@ -252,6 +258,7 @@ function run_model!(
                 n_existing = length(deployed_population(reef_state, prev_ts, loc, grp))
                 new_deploy_mean = reef_state.wild_dhw_tolerances[ts, loc, grp, 1] + deploy_dhw_tol
                 deploy_corals!(reef_state, ts, loc, n_deploy, grp; rng=rng)
+                has_deployments = true
                 # Population-size-weighted blend with the surviving deployed
                 # cohort (mirrors update_coral_tolerances!'s recruit-mixing
                 # pattern) — a plain overwrite would discard any adaptive
@@ -272,14 +279,10 @@ function run_model!(
 
         # Mortality occurs
         for loc in 1:n_locs, grp in 1:n_grps
-            pop_buffer .= 0.0f0  # Reset buffer
-
-            fill_wild_population_buffer!(
-                reef_state, prev_ts, loc, grp, recruits[loc, grp], pop_buffer
-            )
-
             # Diameters for entire population including recruits
-            with_recruits = pop_buffer[pop_buffer .> 0.0f0]
+            with_recruits = wild_with_recruits(
+                reef_state, prev_ts, loc, grp, recruits[loc, grp], pop_capacity
+            )
 
             # Order of events: recruitment -> bleaching mortality (S_E) ->
             # background mortality (S_B) -> growth.
@@ -329,7 +332,7 @@ function run_model!(
                 # Background mortality (applied after bleaching)
                 apply_survival!(reef_state, grp, deployed_diams_copy, rng)
                 update_deployed_sample!(
-                    reef_state, ts, loc, grp, deployed_diams_copy[deployed_diams_copy .> 0.0f0]
+                    reef_state, ts, loc, grp, compact_positive!(deployed_diams_copy)
                 )
             end
 
@@ -338,10 +341,7 @@ function run_model!(
             # total_probs = cyclone_probs  # TODO: Add other probabilities
             # survivors_mask = rand(length(p_sample)) .> total_probs
 
-            update_pop_cache!(reef_state, with_recruits, loc)
-
-            next_pop = reef_state._pop_cache[loc, :]
-            update_wild_sample!(reef_state, ts, loc, grp, next_pop[next_pop .> 0.0])
+            update_wild_sample!(reef_state, ts, loc, grp, compact_positive!(with_recruits))
         end
 
         # Take snapshot of cover prior to growth

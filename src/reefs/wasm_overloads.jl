@@ -53,6 +53,22 @@ function update_coral_tolerances!(
             break
         end
     end
+    return update_coral_tolerances!(
+        reef_state, ts, loc, grp, n_recruits, h_sq, has_deployed
+    )
+end
+
+# 7-arg variant: caller supplies whether any deployed corals exist, avoiding the
+# O(N) scan of `deployed_population` on every call.
+function update_coral_tolerances!(
+    reef_state::ReefState,
+    ts::Int64,
+    loc::Int64,
+    grp::Int64,
+    n_recruits::Int64,
+    h_sq::Float32,
+    has_deployed::Bool
+)::Nothing
     if !has_deployed
         return _update_coral_tolerances_wild_only!(
             reef_state, ts, loc, grp, n_recruits, h_sq
@@ -148,8 +164,10 @@ function initialize_reef(
     location_scalers = fill(1.0f0, 2, n_locs, n_grps)
     wild_population = Array{Vector{Float32},3}(undef, n_timesteps, n_locs, n_grps)
     deployed_population = Array{Vector{Float32},3}(undef, n_timesteps, n_locs, n_grps)
-    wild_population .= [Float32[]]
-    deployed_population .= [Float32[]]
+    for i in eachindex(wild_population)
+        wild_population[i] = Float32[]
+        deployed_population[i] = Float32[]
+    end
     deployment_times = zeros(Float32, n_timesteps, n_locs, n_grps)
     wild_dhw_tol = zeros(Float32, n_timesteps, n_locs, n_grps, 2)
     deployed_dhw_tol = zeros(Float32, n_timesteps, n_locs, n_grps, 2)
@@ -204,6 +222,25 @@ function initialize_reef(
     )
 end
 
+# Copy of the strictly positive entries of `src` (order preserved), using plain loops.
+function _wasm_positive_copy(src::Vector{Float32})::Vector{Float32}
+    n = 0
+    @inbounds for i in 1:length(src)
+        if src[i] > 0.0f0
+            n += 1
+        end
+    end
+    out = Vector{Float32}(undef, n)
+    j = 0
+    @inbounds for i in 1:length(src)
+        if src[i] > 0.0f0
+            j += 1
+            out[j] = src[i]
+        end
+    end
+    return out
+end
+
 # ── run_model! (6-arg positional) ────────────────────────────────────────────
 # Original: run_model!(reef, dhw; recruits, self_seed, deploy_dhw_tol, rng)  [2 positional]
 # New:      run_model!(reef, dhw, recruits, self_seed, deploy_dhw_tol, rng)  [6 positional]
@@ -240,16 +277,23 @@ function run_model!(
     inflection_points = growth_inflection_point()
     maturity_thresholds = mature_size_thresholds()
 
-    recruits = fill(Float32[], n_locs, n_grps)
+    recruits = Matrix{Vector{Float32}}(undef, n_locs, n_grps)
+    for i in eachindex(recruits)
+        recruits[i] = Float32[]
+    end
     depth_coeffs = depth_coefficient.(reef_state.depths)
     pop_buffer = reef_state._pop_buffer
 
     reset!(reef_state)
 
+    # True once any deploy_corals! call has run (replaces per-call full-array scan)
+    has_deployed::Bool = false
+
     @inbounds for loc in 1:n_locs, grp in 1:n_grps
         if reef_state.deployment_times[1, loc, grp] > 0
             n_deploy_1 = Int64(reef_state.deployment_times[1, loc, grp])
             deploy_corals!(reef_state, 1, loc, n_deploy_1, grp, rng)
+            has_deployed = true
             new_mean_1 = deploy_dhw_tol > 0.0f0 ? deploy_dhw_tol : reef_state.wild_dhw_tolerances[1, loc, grp, 1]
             reef_state.deployed_dhw_tolerances[1, loc, grp, 1] = new_mean_1
         end
@@ -262,7 +306,7 @@ function run_model!(
             reef_state, 1, loc, grp, recruits[loc, grp], pop_buffer
         )
 
-        with_recruits = pop_buffer[pop_buffer .> 0.0f0]
+        with_recruits = _wasm_positive_copy(pop_buffer)
 
         apply_survival!(reef_state, grp, with_recruits, rng)
 
@@ -297,13 +341,13 @@ function run_model!(
             )
         end
 
-        update_pop_cache!(reef_state, with_recruits, loc)
-
-        next_pop = reef_state._pop_cache[loc, :]
-        update_wild_sample!(reef_state, 1, loc, grp, next_pop[next_pop .> 0.0])
+        update_wild_sample!(reef_state, 1, loc, grp, _wasm_positive_copy(with_recruits))
     end
 
-    recruits = fill(Float32[], n_locs, n_grps)
+    recruits = Matrix{Vector{Float32}}(undef, n_locs, n_grps)
+    for i in eachindex(recruits)
+        recruits[i] = Float32[]
+    end
 
     for ts in timesteps[2:end]
         prev_ts = ts - 1
@@ -336,7 +380,9 @@ function run_model!(
                 recruits[loc, grp] = rand_truncated_normal(
                     rng, recruit_mu, recruit_sigma, 0.5f0, 2.5f0, n_loc_recruits
                 )
-                update_coral_tolerances!(reef_state, ts, loc, grp, n_loc_recruits, 0.3f0)
+                update_coral_tolerances!(
+                    reef_state, ts, loc, grp, n_loc_recruits, 0.3f0, has_deployed
+                )
             else
                 reef_state.wild_dhw_tolerances[ts, loc, grp, 1] = reef_state.wild_dhw_tolerances[
                     prev_ts, loc, grp, 1
@@ -358,6 +404,7 @@ function run_model!(
                 n_existing = length(deployed_population(reef_state, prev_ts, loc, grp))
                 new_deploy_mean = deploy_dhw_tol > 0.0f0 ? deploy_dhw_tol : reef_state.wild_dhw_tolerances[ts, loc, grp, 1]
                 deploy_corals!(reef_state, ts, loc, n_deploy, grp, rng)
+                has_deployed = true
                 # Population-size-weighted blend with the surviving deployed
                 # cohort — mirrors update_coral_tolerances!'s recruit-mixing
                 # pattern instead of discarding the existing cohort's mean.
@@ -379,7 +426,7 @@ function run_model!(
                 reef_state, prev_ts, loc, grp, recruits[loc, grp], pop_buffer
             )
 
-            with_recruits = pop_buffer[pop_buffer .> 0.0f0]
+            with_recruits = _wasm_positive_copy(pop_buffer)
 
             apply_survival!(reef_state, grp, with_recruits, rng)
 
@@ -419,10 +466,7 @@ function run_model!(
                 )
             end
 
-            update_pop_cache!(reef_state, with_recruits, loc)
-
-            next_pop = reef_state._pop_cache[loc, :]
-            update_wild_sample!(reef_state, ts, loc, grp, next_pop[next_pop .> 0.0])
+            update_wild_sample!(reef_state, ts, loc, grp, _wasm_positive_copy(with_recruits))
         end
 
         total_covers = coral_cover(reef_state, ts - 1)
