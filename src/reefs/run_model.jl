@@ -97,12 +97,13 @@ function run_model!(
     depth_coeffs = depth_coefficient.(reef_state.depths)
     pop_capacity = length(reef_state._pop_buffer)
 
-    # Computed once: deployed populations can only be non-empty if some deployment is
-    # scheduled, so this avoids scanning the full population array on every recruitment.
-    has_deployments = any(>(0), reef_state.deployment_times)
-
     # Clear any existing results
     reset!(reef_state)
+
+    # Tracks whether any deployed corals exist yet (equivalent to the previous per-call
+    # `!all(iszero, deployed_population)` scan, without the O(N) cost). Set to true
+    # whenever `deploy_corals!` is called below.
+    has_deployments = false
 
     # Deploy scheduled corals at ts = 1 (outplanted corals are mature and can
     # reproduce immediately). Must happen before the mortality pass below so
@@ -111,6 +112,7 @@ function run_model!(
         if reef_state.deployment_times[1, loc, grp] > 0
             n_deploy = Int64(reef_state.deployment_times[1, loc, grp])
             deploy_corals!(reef_state, 1, loc, n_deploy, grp; rng=rng)
+            has_deployments = true
             new_mean = reef_state.wild_dhw_tolerances[1, loc, grp, 1] + deploy_dhw_tol
             reef_state.deployed_dhw_tolerances[1, loc, grp, 1] = new_mean
         end
@@ -250,6 +252,7 @@ function run_model!(
                 n_existing = length(deployed_population(reef_state, prev_ts, loc, grp))
                 new_deploy_mean = reef_state.wild_dhw_tolerances[ts, loc, grp, 1] + deploy_dhw_tol
                 deploy_corals!(reef_state, ts, loc, n_deploy, grp; rng=rng)
+                has_deployments = true
                 # Population-size-weighted blend with the surviving deployed
                 # cohort (mirrors update_coral_tolerances!'s recruit-mixing
                 # pattern) — a plain overwrite would discard any adaptive

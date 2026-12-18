@@ -53,6 +53,22 @@ function update_coral_tolerances!(
             break
         end
     end
+    return update_coral_tolerances!(
+        reef_state, ts, loc, grp, n_recruits, h_sq, has_deployed
+    )
+end
+
+# 7-arg variant: caller supplies whether any deployed corals exist, avoiding the
+# O(N) scan of `deployed_population` on every call.
+function update_coral_tolerances!(
+    reef_state::ReefState,
+    ts::Int64,
+    loc::Int64,
+    grp::Int64,
+    n_recruits::Int64,
+    h_sq::Float32,
+    has_deployed::Bool
+)::Nothing
     if !has_deployed
         return _update_coral_tolerances_wild_only!(
             reef_state, ts, loc, grp, n_recruits, h_sq
@@ -265,10 +281,14 @@ function run_model!(
 
     reset!(reef_state)
 
+    # True once any deploy_corals! call has run (replaces per-call full-array scan)
+    has_deployed::Bool = false
+
     @inbounds for loc in 1:n_locs, grp in 1:n_grps
         if reef_state.deployment_times[1, loc, grp] > 0
             n_deploy_1 = Int64(reef_state.deployment_times[1, loc, grp])
             deploy_corals!(reef_state, 1, loc, n_deploy_1, grp, rng)
+            has_deployed = true
             new_mean_1 = deploy_dhw_tol > 0.0f0 ? deploy_dhw_tol : reef_state.wild_dhw_tolerances[1, loc, grp, 1]
             reef_state.deployed_dhw_tolerances[1, loc, grp, 1] = new_mean_1
         end
@@ -352,7 +372,9 @@ function run_model!(
                 recruits[loc, grp] = rand_truncated_normal(
                     rng, recruit_mu, recruit_sigma, 0.5f0, 2.5f0, n_loc_recruits
                 )
-                update_coral_tolerances!(reef_state, ts, loc, grp, n_loc_recruits, 0.3f0)
+                update_coral_tolerances!(
+                    reef_state, ts, loc, grp, n_loc_recruits, 0.3f0, has_deployed
+                )
             else
                 reef_state.wild_dhw_tolerances[ts, loc, grp, 1] = reef_state.wild_dhw_tolerances[
                     prev_ts, loc, grp, 1
@@ -374,6 +396,7 @@ function run_model!(
                 n_existing = length(deployed_population(reef_state, prev_ts, loc, grp))
                 new_deploy_mean = deploy_dhw_tol > 0.0f0 ? deploy_dhw_tol : reef_state.wild_dhw_tolerances[ts, loc, grp, 1]
                 deploy_corals!(reef_state, ts, loc, n_deploy, grp, rng)
+                has_deployed = true
                 # Population-size-weighted blend with the surviving deployed
                 # cohort — mirrors update_coral_tolerances!'s recruit-mixing
                 # pattern instead of discarding the existing cohort's mean.
