@@ -535,13 +535,18 @@ all_entries = [
     (
         "kw_set_deployment",
         KoraWasm.kw_set_deployment,
-        (UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32)
+        (UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, Float32, Float32)
     ),
     ("kw_run_reef", KoraWasm.kw_run_reef, (Float32, Float32, UInt32)),
     (
         "kw_run_reef_d",
         KoraWasm.kw_run_reef_d,
-        (Float32, Float32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32, UInt32)
+        (
+            Float32, Float32, UInt32,
+            UInt32, UInt32, UInt32, UInt32, UInt32,
+            UInt32, UInt32,
+            Float32, Float32
+        )
     ),
     ("kw_result_get", KoraWasm.kw_result_get, (Int32,)),
     # Sub-probes: compiled but excluded from the final bundle (see below).
