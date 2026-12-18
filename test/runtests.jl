@@ -7,6 +7,24 @@ using Statistics
 const RNG = Xoshiro(31173)
 const MODELS_AVAILABLE = !isnothing(Kora.growth_models) && !isnothing(Kora.survival_models)
 
+# Run `f(rng)` under two different global seeds with identically seeded rngs,
+# and once with a differently seeded rng. Any draw from the global RNG on the
+# path either changes the global state or makes the outputs differ.
+# Note: spawning tasks also advances the parent's RNG state, so adding
+# threading to these paths will trip the first check by design.
+function check_rng_isolation(f; seed=2024)
+    Random.seed!(1)
+    global_before = copy(Random.default_rng())
+    out1 = f(Xoshiro(seed))
+    @test copy(Random.default_rng()) == global_before   # global stream untouched
+    Random.seed!(2)
+    out2 = f(Xoshiro(seed))
+    @test out1 == out2                                  # independent of global seed
+    out3 = f(Xoshiro(seed + 1))
+    @test out1 != out3                                  # passed rng is actually used
+    return nothing
+end
+
 @testset "Statistical Functions" begin
     @testset "rational_erf" begin
         @test Kora.rational_erf(0.0f0) == 0.0f0
@@ -422,6 +440,128 @@ end
             # Different seed should (almost certainly) produce different results
             cover_c = run_with_seed(888)
             @test cover_a != cover_c
+        end
+    end
+
+    # Every model path that accepts an `rng` must draw only from it. Models are
+    # loaded explicitly from the bundled assets and passed to `initialize_reef`,
+    # so these checks run regardless of MODELS_AVAILABLE. `_wasm_run_ensemble!`
+    # is deliberately excluded: it uses `Random.default_rng()` by design.
+    @testset "RNG isolation" begin
+        assets = joinpath(pkgdir(Kora), "assets", "models")
+        gm = load_models(joinpath(assets, "offshore_north_growth_models.json"))
+        sm = load_models(joinpath(assets, "offshore_north_survival_models.json"))
+        n_bins = size(Kora.bin_edges(), 2) - 1
+
+        new_reef(n_ts, n_locs) = Kora.initialize_reef(;
+            n_timesteps=n_ts, n_locs=n_locs, density=20, area=90.0,
+            growth_models=gm, survival_models=sm
+        )
+        # Population state and tolerances: everything stochastic that
+        # initialisation and deployment produce.
+        snapshot(reef) = deepcopy((
+            reef.wild_population, reef.deployed_population,
+            reef.wild_dhw_tolerances, reef.deployed_dhw_tolerances
+        ))
+
+        # Fixed (non-global) inputs that are not under test.
+        dhw_hot = Kora.generate_example_dhw(10, 2; rng=Xoshiro(11))
+        dhw_hot[3:end, :] .= 9.0f0   # sustained heat stress so bleaching triggers
+
+        p6 = [3.0; fill(0.2, 5)]
+        sc = zeros(5 * n_bins)
+        sc[1:n_bins:end] .= 0.5
+        p41 = [3.0; fill(0.2, 5); sc]
+        # 23 rows: 16 population (incl. per-group size-distribution override),
+        # 5 location scalers, 2 recruitment parameters
+        sd = Kora.size_distribution()
+        p23 = [
+            3.0; fill(0.2, 5); [Float64(sd[g][1]) for g in 1:5];
+            [Float64(sd[g][2]) for g in 1:5]; fill(1.0, 5); 0.06; 0.3
+        ]
+        @test length(p23) == 23
+
+        @testset "initialize_coral_population!" begin
+            check_rng_isolation() do rng
+                reef = new_reef(5, 2)
+                Kora.initialize_coral_population!(reef; rng=rng)
+                return snapshot(reef)
+            end
+            check_rng_isolation() do rng
+                reef = new_reef(5, 1)
+                w = zeros(Float32, 5, n_bins)
+                w[1, 1] = 1.0f0
+                w[3, 4] = 1.0f0
+                Kora.initialize_coral_population!(reef, 1, 200, w; rng=rng)
+                return snapshot(reef)
+            end
+            check_rng_isolation() do rng
+                reef = new_reef(5, 1)
+                Kora.initialize_coral_population!(
+                    reef, 1, 200; group_proportions=fill(0.2f0, 5), rng=rng
+                )
+                return snapshot(reef)
+            end
+        end
+
+        @testset "set_population!" begin
+            for (name, p) in (("6-row", p6), ("41-row", p41), ("23-row", p23))
+                @testset "$name" begin
+                    check_rng_isolation() do rng
+                        reef = new_reef(5, 1)
+                        Kora.set_population!(reef, p; rng=rng)
+                        return snapshot(reef)
+                    end
+                end
+            end
+        end
+
+        @testset "deploy_corals!" begin
+            check_rng_isolation() do rng
+                reef = new_reef(5, 2)
+                Kora.deploy_corals!(reef, 2, 1, 50, 1; rng=rng)
+                Kora.deploy_corals!(reef, 3, 2, 30, 4; rng=rng)
+                return snapshot(reef)
+            end
+        end
+
+        @testset "example environment generation" begin
+            check_rng_isolation() do rng
+                return Kora.generate_example_dhw(20, 3; rng=rng)
+            end
+            check_rng_isolation() do rng
+                return Kora.generate_example_environment(20, 3; rng=rng)
+            end
+        end
+
+        @testset "run_model!" begin
+            check_rng_isolation() do rng
+                reef = new_reef(10, 2)
+                Kora.initialize_coral_population!(reef; rng=rng)
+                reef.deployment_times[3, :, 1] .= 20.0f0
+                reef.deployment_times[5, :, 4] .= 20.0f0
+                Kora.run_model!(reef, dhw_hot; rng=rng)
+                return (
+                    snapshot(reef), Kora.coral_cover(reef), Kora.group_cover(reef),
+                    [Kora.juvenile_cover(reef, ts) for ts in 1:10]
+                )
+            end
+        end
+
+        @testset "run_ensemble!" begin
+            for (name, p) in (("6-row", p6), ("41-row", p41), ("23-row", p23))
+                @testset "$name" begin
+                    check_rng_isolation() do rng
+                        reef = new_reef(10, 2)
+                        reef.deployment_times[3, :, 1] .= 20.0f0
+                        res = Kora.run_ensemble!(reef, dhw_hot, repeat(p, 1, 3); rng=rng)
+                        return deepcopy((
+                            res.cover, res.group_cover, res.juvenile_cover,
+                            res.wild_dhw_tolerances
+                        ))
+                    end
+                end
+            end
         end
     end
 
