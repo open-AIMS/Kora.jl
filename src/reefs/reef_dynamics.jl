@@ -96,11 +96,18 @@ function larval_production(
     loc::Int64,
     grp::Int64
 )::Int64
-    pop = coral_population(reef_state, ts, loc, grp)
     threshold = maturity_thresholds[grp]
 
+    # Wild then deployed, accumulated into a single running total (no concatenated copy)
     total = 0.0f0
-    @simd for d in pop
+    wild = wild_population(reef_state, ts, loc, grp)
+    @simd for d in wild
+        if d >= threshold
+            total += larval_production(d, grp)
+        end
+    end
+    deployed = deployed_population(reef_state, ts, loc, grp)
+    @simd for d in deployed
         if d >= threshold
             total += larval_production(d, grp)
         end
@@ -159,13 +166,15 @@ function update_coral_tolerances!(
     grp::Int64,
     n_recruits::Int64;
     h²::Float32=0.3f0,
-    founder_dhw_tol_std::Vector{Float32}=founder_dhw_tolerance_std()
+    founder_dhw_tol_std::Vector{Float32}=founder_dhw_tolerance_std(),
+    has_deployments::Bool=!all(iszero, reef_state.deployed_population),
+    mature_size::Float32=mature_size_threshold(grp)
 )::Nothing
     # Fast path: if no deployed corals exist, skip mixing calculations
-    if all(iszero, reef_state.deployed_population)
+    if !has_deployments
         return _update_coral_tolerances_wild_only!(
             reef_state, ts, loc, grp, n_recruits, h²;
-            founder_dhw_tol_std=founder_dhw_tol_std
+            founder_dhw_tol_std=founder_dhw_tol_std, mature_size=mature_size
         )
     end
 
@@ -203,11 +212,10 @@ function update_coral_tolerances!(
     recruit_mean = breeders(prev_mean_mixed, mean_mixed, h²)
 
     # Only mature corals reproduce; filter by maturity size
-    mature_size = mature_size_thresholds()[grp]
     wild_pop_t1 = reef_state.wild_population[ts1, loc, grp]
     deployed_pop_t1 = reef_state.deployed_population[ts1, loc, grp]
     n_existing_mature =
-        count(wild_pop_t1 .>= mature_size) + count(deployed_pop_t1 .>= mature_size)
+        count(>=(mature_size), wild_pop_t1) + count(>=(mature_size), deployed_pop_t1)
 
     # Weighted mean based on recruitment proportion
     prop = n_recruits / (n_recruits + n_existing_mature)
@@ -233,7 +241,8 @@ function _update_coral_tolerances_wild_only!(
     grp::Int64,
     n_recruits::Int64,
     h²::Float32;
-    founder_dhw_tol_std::Vector{Float32}=founder_dhw_tolerance_std()
+    founder_dhw_tol_std::Vector{Float32}=founder_dhw_tolerance_std(),
+    mature_size::Float32=mature_size_threshold(grp)
 )::Nothing
     ts2 = ts - 2
     if ts2 <= 0
@@ -253,9 +262,8 @@ function _update_coral_tolerances_wild_only!(
     recruit_mean = breeders(wild_mean_t2, wild_mean_t1, h²)
 
     # Only mature corals reproduce; filter by maturity size
-    mature_size = mature_size_thresholds()[grp]
     wild_pop_t1 = reef_state.wild_population[ts1, loc, grp]
-    n_existing_mature = count(wild_pop_t1 .>= mature_size)
+    n_existing_mature = count(>=(mature_size), wild_pop_t1)
 
     # Weighted mean based on recruitment proportion
     prop = n_recruits / (n_recruits + n_existing_mature)

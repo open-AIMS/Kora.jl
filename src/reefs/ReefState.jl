@@ -275,6 +275,66 @@ function fill_wild_population_buffer!(
 end
 
 """
+    wild_with_recruits(reef_state, ts, loc, grp, recruits, capacity)::Vector{Float32}
+
+Build a fresh vector holding the positive wild diameters at `(ts, loc, grp)` followed by
+the positive `recruits`, allocated at exact length. Recruits are truncated so that the
+combined (pre-filter) count does not exceed `capacity`, matching the behaviour of
+[`fill_wild_population_buffer!`](@ref) with a buffer of that length.
+"""
+function wild_with_recruits(
+    reef_state::ReefState,
+    ts::Int64,
+    loc::Int64,
+    grp::Int64,
+    recruits::Vector{Float32},
+    capacity::Int64
+)::Vector{Float32}
+    wild_pop = wild_population(reef_state, ts, loc, grp)
+    n_wild = length(wild_pop)
+    rec_n = min(length(recruits), max(capacity - n_wild, 0))
+
+    result = Vector{Float32}(undef, n_wild + rec_n)
+    k = 0
+    @inbounds for j in 1:n_wild
+        d = wild_pop[j]
+        if d > 0.0f0
+            k += 1
+            result[k] = d
+        end
+    end
+    @inbounds for j in 1:rec_n
+        d = recruits[j]
+        if d > 0.0f0
+            k += 1
+            result[k] = d
+        end
+    end
+    resize!(result, k)
+
+    return result
+end
+
+"""
+    compact_positive!(v::Vector{Float32})::Vector{Float32}
+
+Remove non-positive entries from `v` in place (preserving order) and return `v`.
+"""
+function compact_positive!(v::Vector{Float32})::Vector{Float32}
+    k = 0
+    @inbounds for j in eachindex(v)
+        d = v[j]
+        if d > 0.0f0
+            k += 1
+            v[k] = d
+        end
+    end
+    resize!(v, k)
+
+    return v
+end
+
+"""
     total_population(reef_state::ReefState, ts::Int64, loc::Int64)::Int64
 
 Retrieve the total population count.

@@ -1,6 +1,14 @@
 const _pi_f32 = Float32(π)
 const _cover_scale = 1.0f0 / 10000.0f0
 
+const _mature_size_thresholds = (
+    5.0f0,  # Tabular Acropora
+    5.0f0,  # Corymbose Acropora
+    5.0f0,  # branching non-Acropora
+    5.0f0,  # Small massives and encrusting
+    5.0f0   # Large massives
+)
+
 """
     mature_size_thresholds()::Vector{Float32}
 
@@ -8,14 +16,16 @@ Returns the minimum diameter (cm) at which corals in each functional group becom
 reproductive.
 """
 function mature_size_thresholds()::Vector{Float32}
-    return Float32[
-        5.0f0,  # Tabular Acropora
-        5.0f0,  # Corymbose Acropora
-        5.0f0,  # branching non-Acropora
-        5.0f0,  # Small massives and encrusting
-        5.0f0   # Large massives
-    ]
+    return Float32[_mature_size_thresholds...]
 end
+
+"""
+    mature_size_threshold(grp::Int64)::Float32
+
+Allocation-free lookup of the maturity size threshold (cm) for a single functional group.
+See also [`mature_size_thresholds`](@ref).
+"""
+@inline mature_size_threshold(grp::Int64)::Float32 = _mature_size_thresholds[grp]
 
 """
     founder_dhw_tolerance_std()::Vector{Float32}

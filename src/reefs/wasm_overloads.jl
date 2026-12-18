@@ -204,6 +204,25 @@ function initialize_reef(
     )
 end
 
+# Copy of the strictly positive entries of `src` (order preserved), using plain loops.
+function _wasm_positive_copy(src::Vector{Float32})::Vector{Float32}
+    n = 0
+    @inbounds for i in 1:length(src)
+        if src[i] > 0.0f0
+            n += 1
+        end
+    end
+    out = Vector{Float32}(undef, n)
+    j = 0
+    @inbounds for i in 1:length(src)
+        if src[i] > 0.0f0
+            j += 1
+            out[j] = src[i]
+        end
+    end
+    return out
+end
+
 # ── run_model! (6-arg positional) ────────────────────────────────────────────
 # Original: run_model!(reef, dhw; recruits, self_seed, deploy_dhw_tol, rng)  [2 positional]
 # New:      run_model!(reef, dhw, recruits, self_seed, deploy_dhw_tol, rng)  [6 positional]
@@ -262,7 +281,7 @@ function run_model!(
             reef_state, 1, loc, grp, recruits[loc, grp], pop_buffer
         )
 
-        with_recruits = pop_buffer[pop_buffer .> 0.0f0]
+        with_recruits = _wasm_positive_copy(pop_buffer)
 
         apply_survival!(reef_state, grp, with_recruits, rng)
 
@@ -297,10 +316,7 @@ function run_model!(
             )
         end
 
-        update_pop_cache!(reef_state, with_recruits, loc)
-
-        next_pop = reef_state._pop_cache[loc, :]
-        update_wild_sample!(reef_state, 1, loc, grp, next_pop[next_pop .> 0.0])
+        update_wild_sample!(reef_state, 1, loc, grp, _wasm_positive_copy(with_recruits))
     end
 
     recruits = fill(Float32[], n_locs, n_grps)
@@ -379,7 +395,7 @@ function run_model!(
                 reef_state, prev_ts, loc, grp, recruits[loc, grp], pop_buffer
             )
 
-            with_recruits = pop_buffer[pop_buffer .> 0.0f0]
+            with_recruits = _wasm_positive_copy(pop_buffer)
 
             apply_survival!(reef_state, grp, with_recruits, rng)
 
@@ -419,10 +435,7 @@ function run_model!(
                 )
             end
 
-            update_pop_cache!(reef_state, with_recruits, loc)
-
-            next_pop = reef_state._pop_cache[loc, :]
-            update_wild_sample!(reef_state, ts, loc, grp, next_pop[next_pop .> 0.0])
+            update_wild_sample!(reef_state, ts, loc, grp, _wasm_positive_copy(with_recruits))
         end
 
         total_covers = coral_cover(reef_state, ts - 1)

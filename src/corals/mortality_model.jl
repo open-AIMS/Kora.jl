@@ -111,7 +111,7 @@ function bleaching_mortality!(
     end
 
     diam_cache = copy(diams)
-    exposure_size = mature_size_thresholds()[grp]  # Corals become exposed to bleaching mortality once they reach reproductive maturity size
+    exposure_size = mature_size_threshold(grp)  # Corals become exposed to bleaching mortality once they reach reproductive maturity size
 
     # Apply size-dependent mortality to each size class
     # (the reduction in size due to partial mortality or mortality).

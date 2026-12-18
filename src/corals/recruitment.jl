@@ -20,6 +20,19 @@ function breeders(μ_o::T, μ_s::T, h²::T)::T where {T<:AbstractFloat}
     return μ_o + ((μ_s - μ_o) * h²)
 end
 
+# Power law parameters for each group (see `larval_production`)
+# a controls base fecundity, b controls how quickly it increases with size
+const _larval_a = (
+    0.5f0,   # Tabular Acropora
+    0.4f0,   # Corymbose Acropora
+    0.3f0,   # branching non-Acropora
+    0.2f0,   # Small massives
+    0.15f0   # Large massives
+)
+
+# Hall and Hughes (1996) found production roughly scales with surface area
+const _larval_b = (2.0f0, 2.0f0, 2.0f0, 2.0f0, 2.0f0)
+
 """
     larval_production(diam::Float32, grp::Int)::Float32
 
@@ -36,18 +49,5 @@ The method considers whole of life cycle, so the returned values are much lower 
 might be expected for egg production.
 """
 function larval_production(diam::Float32, grp::Int)::Float32
-    # Basic power law parameters for each group
-    # a controls base fecundity, b controls how quickly it increases with size
-    a = Float32[
-        0.5f0,   # Tabular Acropora
-        0.4f0,   # Corymbose Acropora
-        0.3f0,   # branching non-Acropora
-        0.2f0,   # Small massives
-        0.15f0   # Large massives
-    ]
-
-    # Hall and Hughes (1996) found production roughly scales with surface area
-    b = Float32[2.0f0, 2.0f0, 2.0f0, 2.0f0, 2.0f0]
-
-    return a[grp] * diam^b[grp]
+    return _larval_a[grp] * diam^_larval_b[grp]
 end
