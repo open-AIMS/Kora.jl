@@ -18,7 +18,7 @@ who need finer control.
 
 ## Required Input Files
 
-Two CSV files are required.
+One data file is required.
 
 ### Coral demographic survey data
 
@@ -34,6 +34,7 @@ time points. The minimum required columns are listed in the table below.
 | `growth_use` | boolean | `true` if the row should be used for growth model fitting |
 | `survival_use` | boolean | `true` if the row should be used for survival model fitting |
 | `days_t1.t2` | numeric | Number of days between the two observations |
+| `functional_group` | string | Functional group of the row, one of the five values listed below |
 
 A site or location identifier column is also expected. The `cluster` column is used during
 regional grouping and must be present. A `site_code` column is used for spatial train/test
@@ -45,15 +46,14 @@ further processing. It renames `area_t1_sqcm` to `size`, `area_t2_sqcm` to `size
 to match the expected internal values. Manual column renaming is not required before
 calling any of the processing functions.
 
-### Species-to-functional-group mapping
+### Functional groups
 
-The second file maps each taxon code to a functional group recognised by Kora. It requires
-at minimum two columns.
-
-| Column | Type | Description |
-|---|---|---|
-| `Code` | string | Taxon code matching the `taxon` column in the survey data |
-| `Cscape_group` | string | Functional group identifier, must be one of the five values listed below |
+Kora reads each row's functional group from the `functional_group` column of the survey data,
+which is written by the EcoRRAP data collator. The species-to-group mapping, including how
+records that could belong to more than one group are assigned, is the collator's
+responsibility, and the dataset must come from a collator version that provides this column.
+Kora no longer takes a species mapping file; the former second positional argument of the
+processing functions is deprecated and ignored.
 
 The five valid functional group identifiers are drawn from `Kora.TARGET_GROUPS`.
 
@@ -65,8 +65,10 @@ The five valid functional group identifiers are drawn from `Kora.TARGET_GROUPS`.
 | `small_massive` | Small Massives |
 | `large_massive` | Large Massives |
 
-Any taxon code that does not appear in the mapping file, or that maps to a group not in
-`Kora.TARGET_GROUPS`, will be silently excluded from the fitted models.
+Rows with a missing `functional_group`, or with a value outside `Kora.TARGET_GROUPS`, are
+excluded from the fitted models and their counts are logged. If the column is missing, Kora
+throws an `ArgumentError`. The `Cscape_group` column added to the fitted data is deprecated
+and duplicates `functional_group`.
 
 ## Fitting Both Models in One Call
 
@@ -76,8 +78,7 @@ For most workflows, `process_ecorrap_models` is the recommended entry point; it 
 using Kora
 
 results = process_ecorrap_models(
-    "ecorrap_demographics.csv",
-    "taxon_group_mapping.csv";
+    "ecorrap_demographics.csv";
     region="Offshore_North",
     output_dir="my_models"
 )
@@ -130,40 +131,15 @@ growth_gdf   = groupby(growth_data,   [:taxa, :cluster])
 survival_gdf = groupby(survival_data, [:taxa, :cluster])
 ```
 
-`taxon_group_mapping.csv` is a user-supplied lookup table that maps each taxon code (as it
-appears in the raw EcoRRAP dataset) to one of Kora's functional groups. It must have four
-columns:
-
-| Column | Description |
-|--------|-------------|
-| `Dataset` | Source dataset name, e.g. `juv_quadrat` or `photogrammetry` |
-| `Code` | Taxon identifier as it appears in the raw data |
-| `Updated.name` | Full species name (may be `NA`) |
-| `Cscape_group` | Functional group label used by Kora, e.g. `acro_table`, `large_massive` |
-
-A minimal example:
-
-```
-Dataset,Code,Updated.name,Cscape_group
-juv_quadrat,Acropora,,acro_table and acro_corym
-juv_quadrat,Porites,,large_massive
-photogrammetry,Acor,Acropora corymbose,acro_corym
-photogrammetry,Atab,Acropora table,acro_table
-photogrammetry,Pmas,Porites massive,large_massive
-```
-
-The `Cscape_group` values must correspond to the functional group identifiers listed in
-`Kora.TARGET_GROUPS`.
+Each row's functional group is taken from the data's `functional_group` column, so no
+mapping file is needed.
 
 ```julia
-group_map = CSV.read("taxon_group_mapping.csv", DataFrame; missingstring="NA")
-group_map.Code .= String.(group_map.Code)
-
 growth_groupings   = Kora.organize_functional_groups(
-    Kora.TARGET_GROUPS, group_map, growth_gdf, "offshore_north"
+    Kora.TARGET_GROUPS, growth_gdf, "offshore_north"
 )
 survival_groupings = Kora.organize_functional_groups(
-    Kora.TARGET_GROUPS, group_map, survival_gdf, "offshore_north"
+    Kora.TARGET_GROUPS, survival_gdf, "offshore_north"
 )
 ```
 

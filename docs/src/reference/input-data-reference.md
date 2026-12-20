@@ -82,6 +82,7 @@ Each row records a single colony observed at two points in time.
 | `days_t1.t2` | numeric | Days between the two observations |
 | `cluster` | string | Regional cluster label, e.g. "Offshore_Northern" |
 | `site_code` | string | Site identifier used for spatial train/test splitting |
+| `functional_group` | string | Functional group of the row; exactly one of the five values in `Kora.TARGET_GROUPS` |
 
 The `cluster` column must be present. Values such as "Offshore_Northern", "Offshore_Central",
 and "Offshore_Southern" are normalised automatically by `standardize_ecorrap_data!` to
@@ -93,18 +94,25 @@ lowercases all column names and renames `area_t1_sqcm` to `size`, `area_t2_sqcm`
 expect these normalised names. Manual renaming is not required before calling
 `process_ecorrap_models`, `process_growth_models`, or `process_survival_models`.
 
-### Species-to-functional-group mapping
+### Functional group assignment
 
-Each row maps one taxon code to one functional group.
+Kora reads each colony's functional group from the `functional_group` column of the survey
+data. The column holds exactly one of the five values in `Kora.TARGET_GROUPS` per row:
+`acro_table`, `acro_corym`, `corym_non_acro`, `small_massive`, and `large_massive`. The
+assignment of taxa to functional groups, including how records that could belong to more than
+one group are resolved, is the responsibility of the EcoRRAP data collator, so the dataset
+must come from a collator version that writes this column. Kora no longer takes a
+species-to-group mapping file.
 
-| Column | Type | Description |
-|---|---|---|
-| `Code` | string | Taxon code matching the `taxon` column in the survey data |
-| `Cscape_group` | string | Functional group identifier; must be one of the five values in `Kora.TARGET_GROUPS` |
+Rows with a missing `functional_group` are dropped, and rows holding any other value are not
+used for the group being fitted; both counts are logged at the `@info` level. If the column is
+absent an `ArgumentError` is thrown.
 
-The five valid `Cscape_group` values are: `acro_table`, `acro_corym`, `corym_non_acro`,
-`small_massive`, and `large_massive`. Taxon codes that map to any other string are excluded
-from model fitting. Taxon codes with no entry in this file are also excluded.
+The `Cscape_group` column that Kora appends to the fitted data is deprecated. It duplicates
+`functional_group` and is retained only for backward compatibility. The second positional
+`functional_group_file` argument of `process_growth_models`, `process_survival_models`, and
+`process_ecorrap_models` is likewise deprecated: it is still accepted but ignored, with a
+warning.
 
 ## Section 3: Fitted Model Files (JSON)
 

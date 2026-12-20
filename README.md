@@ -144,11 +144,13 @@ cover = coral_cover(reef)
 
 ### Fitting growth/survival models from EcoRRAP survey data
 
+Each row's functional group is read from the dataset's `functional_group` column, as written by
+the EcoRRAP data collator; no species mapping file is needed.
+
 ```julia
 # Fit both growth and survival models together
 results = process_ecorrap_models(
-    "path/to/ecorrap_adult_juv_combined.csv",
-    "path/to/ecorrap_to_species.csv";
+    "path/to/ecorrap_adult_juv_combined.csv";
     region="offshore_north",
     growth_degree=1,
     survival_degree=2
@@ -159,15 +161,13 @@ survival_models = results.survival_fits
 
 # Or fit them separately
 growth_results = process_growth_models(
-    "path/to/ecorrap_adult_juv_combined.csv",
-    "path/to/ecorrap_to_species.csv";
+    "path/to/ecorrap_adult_juv_combined.csv";
     region="offshore_north",
     degree=1
 )
 
 survival_results = process_survival_models(
-    "path/to/ecorrap_adult_juv_combined.csv",
-    "path/to/ecorrap_to_species.csv";
+    "path/to/ecorrap_adult_juv_combined.csv";
     region="offshore_north",
     degree=2
 )
