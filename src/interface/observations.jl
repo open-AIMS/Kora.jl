@@ -334,111 +334,151 @@ end
 """
     collate_functional_groups(
         target::String,
-        group_map::DataFrame,
         src_gdf::GroupedDataFrame,
         cluster_name::String;
-        reef_name::Union{String,Nothing}=nothing
+        reef_name::Union{String,Nothing}=nothing,
+        group_col::Symbol=:functional_group
     )::DataFrame
 
 Collect and concatenate all demographic records belonging to a single functional
 group and reef cluster.
 
-Looks up the species codes (`Code` column) in `group_map` whose `Cscape_group`
-field contains `target`, then vertically concatenates the matching sub-groups
-from `src_gdf`. A `Cscape_group` column set to `target` is appended to the
-result.
+The functional group of each record is read from the data itself, from the
+`group_col` column (default `:functional_group`), which the EcoRRAP data collator
+populates with exactly one of the values in `TARGET_GROUPS` per modelled row.
+Kora no longer maps species codes to groups: the species-to-group assignment (including
+any random split of records recorded under more than one group) is the collator's
+responsibility.
 
-Throws `ArgumentError` if no valid species codes are found for `target` in the
+Records in the requested cluster (and reef, when `reef_name` is supplied) whose group
+equals `target` are concatenated. Records with a missing group are dropped and
+records whose group is not `target` are ignored; the number of each is logged via `@info`.
+
+A `Cscape_group` column set to `target` is appended to the result. This column is
+**deprecated**: it is retained only so existing scripts keep working and duplicates
+`group_col`. Read `group_col` instead.
+
+Throws `ArgumentError` if `group_col` is not a column of the data (the dataset must come
+from a collator version that provides it), or if no records are found for `target` in the
 specified cluster (or reef, when `reef_name` is supplied).
 
 # Arguments
-- `target::String`: Functional group name to collect (matched as a substring of
-  `group_map.Cscape_group`).
-- `group_map::DataFrame`: Species-to-functional-group mapping table. Must have
-  columns `Code` (species code string) and `Cscape_group` (functional group
-  label).
+- `target::String`: Functional group name to collect (matched exactly against `group_col`).
 - `src_gdf::GroupedDataFrame`: Demographic data grouped by `(:taxa, :cluster)`
   or `(:taxa, :cluster, :reef)` -- typically the result of applying `groupby`
   to output from `get_growth_entries` or `get_survival_entries`.
 - `cluster_name::String`: Reef cluster to extract (e.g., `"offshore_central"`).
 - `reef_name::Union{String,Nothing}`: Optional reef name for finer filtering.
   When `nothing` (default), all reefs within the cluster are included.
+- `group_col::Symbol`: Column holding each record's functional group
+  (default: `:functional_group`).
 
 # Returns
-- `DataFrame`: Concatenated records for all species mapping to `target` within
-  the specified cluster, with a `Cscape_group` column added.
+- `DataFrame`: Concatenated records for `target` within the specified cluster, with a
+  (deprecated) `Cscape_group` column added.
 
 # See Also
 `organize_functional_groups`, `get_growth_entries`, `get_survival_entries`
 """
 function collate_functional_groups(
     target::String,
-    group_map::DataFrame,
     src_gdf::GroupedDataFrame,
     cluster_name::String;
-    reef_name::Union{String,Nothing}=nothing
+    reef_name::Union{String,Nothing}=nothing,
+    group_col::Symbol=:functional_group
 )
-    valid_group_codes = group_map[occursin.(target, group_map.Cscape_group), :Code]
-
-    # Filter for only group codes that exist
-    if isnothing(reef_name)
-        valid_codes = filter(
-            code -> haskey(src_gdf, (code, cluster_name)), valid_group_codes
-        )
-    else
-        valid_codes = filter(
-            code -> haskey(src_gdf, (code, cluster_name, reef_name)), valid_group_codes
+    if group_col ∉ propertynames(parent(src_gdf))
+        throw(
+            ArgumentError(
+                "Dataset has no '$(group_col)' column, which holds each record's " *
+                "functional group. The dataset must come from an EcoRRAP data collator " *
+                "version that provides it."
+            )
         )
     end
 
-    if isempty(valid_codes)
-        msg = "No valid codes found for target group '$(target)' in cluster '$(cluster_name)'"
+    parts = DataFrame[]
+    n_missing = 0
+    n_other = 0
+    for (key, sub) in pairs(src_gdf)
+        key.cluster == cluster_name || continue
+        isnothing(reef_name) || key.reef == reef_name || continue
+
+        grp = sub[!, group_col]
+        is_target = [!ismissing(g) && string(g) == target for g in grp]
+        n_missing += count(ismissing, grp)
+        n_other += count(!ismissing, grp) - count(is_target)
+        any(is_target) && push!(parts, sub[is_target, :])
+    end
+
+    n_missing > 0 && @info "Dropped $(n_missing) record(s) with a missing '$(group_col)' " *
+          "in cluster '$(cluster_name)' (while collating '$(target)')"
+    n_other > 0 && @info "Ignored $(n_other) record(s) in cluster '$(cluster_name)' " *
+          "belonging to groups other than '$(target)'"
+
+    if isempty(parts)
+        msg = "No valid records found for target group '$(target)' in cluster '$(cluster_name)'"
         throw(ArgumentError(msg))
     end
 
-    if isnothing(reef_name)
-        res = reduce(vcat, src_gdf[(code, cluster_name)] for code in valid_codes)
-    else
-        res = reduce(vcat, src_gdf[(code, cluster_name, reef_name)] for code in valid_codes)
-    end
+    res = reduce(vcat, parts)
 
+    # Deprecated alias of `group_col`, kept for backward compatibility.
     res[!, :Cscape_group] .= target
 
     return res
 end
 
 """
+    collate_functional_groups(target, group_map::DataFrame, src_gdf, cluster_name; kwargs...)
+
+Deprecated. The species-to-group map `group_map` is no longer used; groups are read from
+the data's `functional_group` column. Forwards to the method without `group_map`.
+"""
+function collate_functional_groups(
+    target::String,
+    group_map::DataFrame,
+    src_gdf::GroupedDataFrame,
+    cluster_name::String;
+    kwargs...
+)
+    @warn "Passing a species group map to `collate_functional_groups` is deprecated and " *
+        "the map is ignored: groups are read from the data's `functional_group` column." maxlog =
+        1
+    return collate_functional_groups(target, src_gdf, cluster_name; kwargs...)
+end
+
+"""
     organize_functional_groups(
         target_groups::Vector{String},
-        group_map::DataFrame,
         gdf::GroupedDataFrame,
         cluster_name::String;
         reef::Union{String,Nothing}=nothing,
         n_bins::Int=10,
-        rng::AbstractRNG=Random.default_rng()
+        rng::AbstractRNG=Random.default_rng(),
+        group_col::Symbol=:functional_group
     )::OrderedDict
 
 Build an ordered mapping from functional group name to train/test-split
 demographic data for use in model fitting.
 
 For each name in `target_groups`, calls `collate_functional_groups` to
-assemble the raw records, then applies `train_test_split!` to add size-binned
-train/test class columns. The result is an `OrderedDict` keyed by group name,
-preserving the order of `target_groups`.
+assemble the raw records (grouped by the data's `group_col` column), then applies
+`train_test_split!` to add size-binned train/test class columns. The result is an
+`OrderedDict` keyed by group name, preserving the order of `target_groups`.
 
 # Arguments
 - `target_groups::Vector{String}`: Ordered list of functional group names to
   process (e.g., `Kora.TARGET_GROUPS`).
-- `group_map::DataFrame`: Species-to-functional-group mapping table -- see
-  `collate_functional_groups` for column requirements.
 - `gdf::GroupedDataFrame`: Demographic data grouped by `(:taxa, :cluster)` or
-  `(:taxa, :cluster, :reef)`.
+  `(:taxa, :cluster, :reef)`, with a `functional_group` column.
 - `cluster_name::String`: Reef cluster to extract (e.g., `"offshore_central"`).
 - `reef::Union{String,Nothing}`: Optional reef name. When `nothing` (default),
   all reefs in the cluster are included.
 - `n_bins::Int`: Target number of size bins passed to `train_test_split!`
   (default: 10).
 - `rng::AbstractRNG`: Random number generator for reproducible train/test splits.
+- `group_col::Symbol`: Column holding each record's functional group.
 
 # Returns
 - `OrderedDict{String, DataFrame}`: Keys are functional group names from
@@ -451,16 +491,16 @@ preserving the order of `target_groups`.
 """
 function organize_functional_groups(
     target_groups::Vector{String},
-    group_map::DataFrame,
     gdf::GroupedDataFrame,
     cluster_name::String;
     reef::Union{String,Nothing}=nothing,
     n_bins=10,
-    rng::AbstractRNG=Random.default_rng()
+    rng::AbstractRNG=Random.default_rng(),
+    group_col::Symbol=:functional_group
 )::OrderedDict
     groupings = OrderedDict(
         fg => train_test_split!(
-            collate_functional_groups(fg, group_map, gdf, cluster_name; reef_name=reef),
+            collate_functional_groups(fg, gdf, cluster_name; reef_name=reef, group_col),
             n_bins;
             rng
         )
@@ -468,6 +508,25 @@ function organize_functional_groups(
     )
 
     return groupings
+end
+
+"""
+    organize_functional_groups(target_groups, group_map::DataFrame, gdf, cluster_name; kwargs...)
+
+Deprecated. The species-to-group map `group_map` is no longer used; groups are read from
+the data's `functional_group` column. Forwards to the method without `group_map`.
+"""
+function organize_functional_groups(
+    target_groups::Vector{String},
+    group_map::DataFrame,
+    gdf::GroupedDataFrame,
+    cluster_name::String;
+    kwargs...
+)
+    @warn "Passing a species group map to `organize_functional_groups` is deprecated and " *
+        "the map is ignored: groups are read from the data's `functional_group` column." maxlog =
+        1
+    return organize_functional_groups(target_groups, gdf, cluster_name; kwargs...)
 end
 
 """
