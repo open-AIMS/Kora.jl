@@ -27,7 +27,10 @@ end
         output_dir::String = ".",
         target_groups::Union{Vector, Nothing} = nothing,
         seed::Int = 101,
-        rng::Union{AbstractRNG, Nothing} = nothing
+        rng::Union{AbstractRNG, Nothing} = nothing,
+        site_col::Symbol = :site_code,
+        growth_use_col::Symbol = :growth_use_all,
+        fit_target::Symbol = :bin_mean
     )
 
 Process EcoRRAP data to create growth models for coral functional groups.
@@ -47,6 +50,9 @@ argument is still accepted for backward compatibility but is deprecated and igno
 - `target_groups::Union{Vector, Nothing}`: Target groups to use (default: Kora.TARGET_GROUPS)
 - `seed::Int`: Random seed for reproducibility (default: 101)
 - `rng::Union{AbstractRNG, Nothing}`: Random number generator (default: constructed from `seed`)
+- `site_col::Symbol`: Column whose unique values are the train/test blocking units (default: `:site_code`, the reef; e.g. `:plot_uid` to block by plot). See `train_test_split!`
+- `growth_use_col::Symbol`: Bool column marking rows to use for growth fitting (default: `:growth_use_all`; e.g. `:growth_use_noise_k2`). See `get_growth_entries`
+- `fit_target::Symbol`: Regression target for growth, `:bin_mean` (default; mean growth of the training records in each size bin) or `:records` (each record's own growth). See `fit_growth_models`
 
 # Returns
 - `NamedTuple`: Contains `growth_fits`, `growth_groupings`
@@ -72,7 +78,10 @@ function process_growth_models(
     target_groups::Union{Vector,Nothing}=Kora.TARGET_GROUPS,
     n_bins::Int64=10,
     seed::Int64=101,
-    rng::Union{AbstractRNG,Nothing}=nothing
+    rng::Union{AbstractRNG,Nothing}=nothing,
+    site_col::Symbol=:site_code,
+    growth_use_col::Symbol=:growth_use_all,
+    fit_target::Symbol=:bin_mean
 )
     # Set up random number generator if not provided
     if isnothing(rng)
@@ -90,7 +99,7 @@ function process_growth_models(
     ecorrap_data = standardize_ecorrap_data!(ecorrap_data)
 
     @info "Extracting growth entries..."
-    ecorrap_growth = get_growth_entries(ecorrap_data)
+    ecorrap_growth = get_growth_entries(ecorrap_data; use_col=growth_use_col)
 
     if !isnothing(reef)
         if reef ∉ ecorrap_growth.reef
@@ -108,12 +117,12 @@ function process_growth_models(
     # Organize functional groups
     @info "Organizing functional groups for region: $region"
     growth_groupings = organize_functional_groups(
-        target_groups, growth_gdf, region; reef, n_bins
+        target_groups, growth_gdf, region; reef, n_bins, site_col
     )
 
     # Fit models
     @info "Fitting growth models (degree=$degree)..."
-    growth_fits = Kora.fit_growth_models(growth_groupings; degree=degree)
+    growth_fits = Kora.fit_growth_models(growth_groupings; degree=degree, fit_target=fit_target)
 
     # Generate validation plots if requested and extension is available
     if plot_validation && (length(methods(Kora.viz.growth_performance_plots)) > 0)
@@ -148,7 +157,8 @@ end
         plot_validation::Bool=true,
         target_groups::Union{Vector, Nothing}=nothing,
         seed::Int64=101,
-        rng::Union{AbstractRNG, Nothing}=nothing
+        rng::Union{AbstractRNG, Nothing}=nothing,
+        site_col::Symbol=:site_code
     )
 
 Process EcoRRAP data to create survival models for coral functional groups.
@@ -168,6 +178,7 @@ argument is still accepted for backward compatibility but is deprecated and igno
 - `target_groups::Union{Vector, Nothing}`: Target groups to use (default: Kora.TARGET_GROUPS)
 - `seed::Int64`: Random seed for reproducibility (default: 101)
 - `rng::Union{AbstractRNG, Nothing}`: Random number generator (default: constructed from `seed`)
+- `site_col::Symbol`: Column whose unique values are the train/test blocking units (default: `:site_code`, the reef; e.g. `:plot_uid` to block by plot). See `train_test_split!`
 
 # Returns
 - `NamedTuple`: Contains `survival_fits`, `survival_groupings`
@@ -194,7 +205,8 @@ function process_survival_models(
     target_groups::Vector{String}=Kora.TARGET_GROUPS,
     n_bins=10,
     seed::Int=101,
-    rng::Union{AbstractRNG,Nothing}=nothing
+    rng::Union{AbstractRNG,Nothing}=nothing,
+    site_col::Symbol=:site_code
 )
     # Set up random number generator
     if rng === nothing
@@ -224,7 +236,7 @@ function process_survival_models(
     # Organize functional groups
     @info "Organizing functional groups for region: $region"
     surv_groupings = organize_functional_groups(
-        target_groups, survival_gdf, region; reef, n_bins
+        target_groups, survival_gdf, region; reef, n_bins, site_col
     )
 
     # Fit models
@@ -270,7 +282,10 @@ end
         plot_validation::Bool=false,
         target_groups::Union{Vector, Nothing}=nothing,
         seed::Int=101,
-        rng::Union{AbstractRNG, Nothing}=nothing
+        rng::Union{AbstractRNG, Nothing}=nothing,
+        site_col::Symbol=:site_code,
+        growth_use_col::Symbol=:growth_use_all,
+        fit_target::Symbol=:bin_mean
     )
 
 Process EcoRRAP data to create both growth and survival models for coral functional groups.
@@ -293,6 +308,9 @@ argument is still accepted for backward compatibility but is deprecated and igno
 - `target_groups::Union{Vector, Nothing}`: Target groups to use (default: Kora.TARGET_GROUPS)
 - `seed::Int64`: Random seed for reproducibility (default: 101)
 - `rng::Union{AbstractRNG, Nothing}`: Random number generator (default: constructed from `seed`)
+- `site_col::Symbol`: Column whose unique values are the train/test blocking units (default: `:site_code`); forwarded to both model functions
+- `growth_use_col::Symbol`: Bool column marking rows to use for growth fitting (default: `:growth_use_all`); growth models only
+- `fit_target::Symbol`: Growth regression target, `:bin_mean` (default) or `:records`; growth models only
 
 # Returns
 - `NamedTuple`: Contains `growth_fits`, `survival_fits`, `growth_groupings`, `survival_groupings`
@@ -322,7 +340,10 @@ function process_ecorrap_models(
     plot_validation::Bool=false,
     target_groups::Vector{String}=Kora.TARGET_GROUPS,
     n_bins=15,
-    rng::AbstractRNG=Random.GLOBAL_RNG
+    rng::AbstractRNG=Random.GLOBAL_RNG,
+    site_col::Symbol=:site_code,
+    growth_use_col::Symbol=:growth_use_all,
+    fit_target::Symbol=:bin_mean
 )
     # Set up shared random number generator
     Random.seed!(rng, seed)
@@ -341,7 +362,10 @@ function process_ecorrap_models(
         plot_validation=plot_validation,
         target_groups=target_groups,
         n_bins=n_bins,
-        rng=rng
+        rng=rng,
+        site_col=site_col,
+        growth_use_col=growth_use_col,
+        fit_target=fit_target
     )
 
     # Process survival models
@@ -356,7 +380,8 @@ function process_ecorrap_models(
         plot_validation=plot_validation,
         target_groups=target_groups,
         n_bins=n_bins,
-        rng=rng
+        rng=rng,
+        site_col=site_col
     )
 
     @info "All model processing complete!"

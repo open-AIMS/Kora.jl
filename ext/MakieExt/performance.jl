@@ -138,8 +138,8 @@ function Kora.viz.survival_performance_plots(
     end
 end
 
-const METRIC_DISPLAY_NAMES = Dict("R2" => "R²")
-const FIGURE_TITLE_METRICS = ["RMSE", "pearson", "spearman"]
+const METRIC_DISPLAY_NAMES = Dict("R2" => "R²", "pearson" => "Pearson", "spearman" => "Spearman")
+const FIGURE_TITLE_METRICS = ["RMSE", "R2", "pearson", "spearman"]
 
 function build_metric_display(results::NamedTuple, idx::Int64)
     res_text = []

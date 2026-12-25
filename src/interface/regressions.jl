@@ -2,7 +2,8 @@ using Polynomials: Polynomial, coeffs
 
 """
     fit_growth_models(
-        groupings::OrderedDict{String, DataFrame}; degree=2
+        groupings::OrderedDict{String, DataFrame};
+        degree=2, fit_target=:bin_mean
     )::PolyGrowthModel
 
 Fit polynomial growth models to grouped coral data.
@@ -11,19 +12,42 @@ Fit polynomial growth models to grouped coral data.
 - `groupings` : An `OrderedDict` mapping functional-group names to `DataFrame`s,
   each containing `diam` (coral diameter in cm) and `growth_rate` columns, with a
   train/test split column produced by `get_growth_entries`.
-- `degree` : Degree of the polynomial fitted to `log(diam)` vs `growth_rate`
+- `degree` : Degree of the polynomial fitted to `log(diam)` vs growth
   (default: 2).
+- `fit_target` : What the polynomial is regressed on.
+  - `:bin_mean` (default) : the "survival-style bin fit". Each training record is
+    placed at its own `log(diam)` and its response is the mean `growth_rate` (cm/yr
+    diameter increment) of the training records in the same size bin (the bins
+    given by the `class_train` column, shared with survival fitting; no new bins
+    are created). This matches how [`fit_survival_models`](@ref) regresses on
+    per-bin means.
+  - `:records` : the polynomial is regressed on each training record's own
+    `growth_rate`.
+  Any other value throws an `ArgumentError`.
+
+Train and test performance metrics are always evaluated against each record's own
+`growth_rate`, whatever `fit_target` is, so metrics are comparable between targets.
 
 # Returns
 A `PolyGrowthModel` containing one fitted function per
 functional group and train/test performance metrics for all [`ALL_METRICS`](@ref).
+See `PolyGrowthFunction` for how the fitted curve is evaluated (floored at
+zero, held constant above the largest observed size).
 
 # See Also
 [`fit_survival_models`](@ref), [`save_models`](@ref)
 """
 function fit_growth_models(
-    groupings::OrderedDict{String,DataFrame}; degree::Int=2
+    groupings::OrderedDict{String,DataFrame};
+    degree::Int=2,
+    fit_target::Symbol=:bin_mean
 )::PolyGrowthModel
+    if fit_target !== :bin_mean && fit_target !== :records
+        throw(ArgumentError(
+            "`fit_target` must be :bin_mean or :records, got :$(fit_target)"
+        ))
+    end
+
     models = PolyGrowthFunction{Float32,Polynomial{Float32,:x}}[]
 
     g = length(values(groupings))
@@ -43,15 +67,30 @@ function fit_growth_models(
         xi = Float32.(sub_df.diam[x_idx])
         yi = Float32.(sub_df.growth_rate[x_idx])
 
+        # Regression response: either each record's own growth or the mean growth of
+        # the training records in the same size bin.
+        y_fit = if fit_target === :records
+            yi
+        else
+            bins = sub_df[x_idx, TRAIN_CLASS]
+            bin_sum = Dict{eltype(bins),Float64}()
+            bin_n = Dict{eltype(bins),Int}()
+            for (b, y) in zip(bins, yi)
+                bin_sum[b] = get(bin_sum, b, 0.0) + y
+                bin_n[b] = get(bin_n, b, 0) + 1
+            end
+            Float32[bin_sum[b] / bin_n[b] for b in bins]
+        end
+
         # Fit model (coefficients coerced to Float32 to keep the model concrete)
-        m = Polynomial(Float32.(coeffs(curve_fit(Polynomial, log.(xi), yi, degree))), :x)
+        m = Polynomial(Float32.(coeffs(curve_fit(Polynomial, log.(xi), y_fit, degree))), :x)
 
         # Create growth function, passing in the maximum observed size and growth
-        model = PolyGrowthFunction(xi, yi, m, maximum(df.diam), maximum(df.growth_rate))
+        model = PolyGrowthFunction(xi, y_fit, m, maximum(df.diam), maximum(df.growth_rate))
         prediction = model.(xi)
         push!(models, model)
 
-        # Collate training metrics
+        # Collate training metrics (against each record's own growth)
         for m in ALL_METRICS
             getfield(train_, Symbol(m))[i] = m(xi .+ prediction, xi .+ yi)
         end
