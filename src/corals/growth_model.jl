@@ -37,14 +37,25 @@ end
 """
     PolyGrowthFunction{T<:AbstractFloat,P<:Polynomial} <: Function
 
-A callable struct that represents a coral growth model.
+A callable struct that represents a coral growth model: the annualised diameter
+increment (cm/yr) of a colony as a function of its diameter `x` (cm).
+
+For a diameter `x` the growth is evaluated as follows.
+
+- Below the smallest observed size (`x < min_x`) growth is `min_y`.
+- Otherwise the polynomial is evaluated at `log(x)`, but for `x > max_x` it is evaluated
+  at `max_x` instead, so the curve is held at its value at the largest observed size
+  rather than extrapolated.
+- The result is capped at `max_y` and is never negative: growth is floored at zero at
+  all sizes. The floor reflects that undisturbed growth is non-negative; shrinkage from
+  disturbance (e.g. partial mortality, breakage) is represented by other processes.
 
 # Fields
 - `min_x::T` : Minimum diameter in training data
 - `min_y::T` : Growth at minimum diameter
 - `max_x::T` : Maximum diameter in training data
-- `max_y::T` : Growth at maximum diameter
-- `poly::P` : Polynomial
+- `max_y::T` : Maximum growth in training data (upper cap)
+- `poly::P` : Polynomial in `log(diameter)`
 """
 struct PolyGrowthFunction{T<:AbstractFloat,P<:Polynomial} <: Function
     min_x::T
@@ -81,13 +92,18 @@ struct PolyGrowthFunction{T<:AbstractFloat,P<:Polynomial} <: Function
     end
 end
 
-"""Define `PolyGrowthFunction` as a callable."""
+"""
+Define `PolyGrowthFunction` as a callable. Growth is floored at zero, held at its value
+at `max_x` for larger sizes, and capped at `max_y`; see [`PolyGrowthFunction`](@ref).
+"""
 function (f::PolyGrowthFunction)(x::T)::T where T<:Float32
     if x < f.min_x
-        return f.min_y
+        return max(f.min_y, zero(T))
     end
 
-    return min(f.poly(log(x)), f.max_y)
+    # Hold the curve at its value at the largest observed size
+    xe = min(x, f.max_x)
+    return max(min(f.poly(log(xe)), f.max_y), zero(T))
 end
 
 struct PolyGrowthModel{T<:AbstractFloat} <: AbstractCoralBehavior
