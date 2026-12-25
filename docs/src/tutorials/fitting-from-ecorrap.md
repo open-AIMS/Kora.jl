@@ -125,7 +125,7 @@ different Bool column instead, for example
 `Kora.get_growth_entries(ecorrap_data; use_col=:growth_use_noise_k2)` keeps only the
 `growth_use_all` rows that pass the collator's noise-threshold filter, and an `ArgumentError`
 is raised if the column is absent. In the high-level `process_growth_models` and
-`process_ecorrap_models` functions the same choice is made with `growth_use_col`.
+`process_ecorrap_models` functions the same choice is made with `growth_use_col`. Datasets written before `growth_use_all` existed carry a single `growth_use` column, which is used instead, with a warning, when `growth_use_all` is absent. Regenerate the dataset to remove the warning.
 `get_survival_entries` removes rows not suitable for survival regression and adds colony
 diameter at the time of the mortality event.
 
@@ -155,7 +155,7 @@ label produced by `standardize_ecorrap_data!`. The three cluster labels produced
 normalisation are `"offshore_north"`, `"offshore_central"`, and `"offshore_south"`.
 
 `organize_functional_groups` returns an `OrderedDict` mapping each functional group identifier
-to its corresponding DataFrame, with a train/test split already applied.
+to its corresponding DataFrame, with a train/test split already applied. The split assigns whole values of the `site_col` column (default `:site_code`, the reef) to the training or test set. Passing `site_col=:plot_uid` to `organize_functional_groups`, `process_growth_models`, `process_survival_models` or `process_ecorrap_models` blocks by plot instead, and the split falls back to random records if the column has a single value.
 
 ## Fitting the Models
 
