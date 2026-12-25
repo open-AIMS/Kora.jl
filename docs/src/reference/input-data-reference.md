@@ -77,7 +77,8 @@ Each row records a single colony observed at two points in time.
 | `area_t2_sqcm` | numeric | Colony area at second observation, in $\text{cm}^2$ |
 | `taxon` | string | Species or taxon code |
 | `survival` | integer | 1 if alive at second observation, 0 if dead |
-| `growth_use` | boolean | `true` if this row should be used for growth model fitting |
+| `growth_use_all` | boolean | `true` if this row should be used for growth model fitting |
+| `growth_use_noise_k2` | boolean | Optional. `true` for `growth_use_all` rows kept by a noise-threshold filter: the annualised log area ratio is at or above -2 sigma of the row's functional group. Select it for growth fitting with `use_col=:growth_use_noise_k2` (`growth_use_col` in `process_growth_models`) |
 | `survival_use` | boolean | `true` if this row should be used for survival model fitting |
 | `days_t1.t2` | numeric | Days between the two observations |
 | `cluster` | string | Regional cluster label, e.g. "Offshore_Northern" |

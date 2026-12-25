@@ -57,7 +57,7 @@ Deployed corals and wild corals are tracked in separate population arrays (`wild
 
 Growth and survival are represented as polynomial functions fitted to EcoRRAP survey data from offshore northern Great Barrier Reef sites. There is one growth function and one survival function per functional group. The bundled models are loaded automatically when the package is loaded.
 
-Growth is a function of current colony diameter. The polynomial maps $\log(d)$ to expected diameter increment per year. Growth slows as reef-wide cover approaches the carrying capacity, which is determined by reef area and the `density` parameter.
+Growth is a function of current colony diameter. The polynomial maps $\log(d)$ to expected diameter increment per year. Growth slows as reef-wide cover approaches the carrying capacity, which is determined by reef area and the `density` parameter. The expected increment is never negative, and colonies larger than the largest size in the training data grow at the rate of that largest size instead of an extrapolated rate. Shrinkage from disturbance is represented by other processes.
 
 Survival is modelled using a least-squares polynomial regression of annualized, size-binned survival probability against $\log(d)$, where $d$ is colony diameter at the start of the observation interval. Predictions are clamped to $[0, 1]$; no logistic or complementary log-log link is applied. The fitted polynomial does not enforce increasing survival with colony size.
 

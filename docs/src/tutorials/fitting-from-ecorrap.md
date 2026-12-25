@@ -31,7 +31,8 @@ time points. The minimum required columns are listed in the table below.
 | `area_t2_sqcm` | numeric | Colony area at second observation, in $\text{cm}^2$ |
 | `taxon` | string | Species or taxon code |
 | `survival` | integer | 1 if colony was alive at second observation, 0 if dead |
-| `growth_use` | boolean | `true` if the row should be used for growth model fitting |
+| `growth_use_all` | boolean | `true` if the row should be used for growth model fitting |
+| `growth_use_noise_k2` | boolean | Optional. `true` for `growth_use_all` rows kept by a noise-threshold filter (annualised log area ratio at or above -2 sigma of the row's functional group) |
 | `survival_use` | boolean | `true` if the row should be used for survival model fitting |
 | `days_t1.t2` | numeric | Number of days between the two observations |
 | `functional_group` | string | Functional group of the row, one of the five values listed below |
@@ -119,6 +120,12 @@ survival_data = Kora.get_survival_entries(ecorrap_data)
 
 `get_growth_entries` removes rows not suitable for growth regression and adds derived columns
 including colony diameter, log diameter, linear extension, and annualised growth rate.
+By default rows are selected with the `growth_use_all` flag. The keyword `use_col` names a
+different Bool column instead, for example
+`Kora.get_growth_entries(ecorrap_data; use_col=:growth_use_noise_k2)` keeps only the
+`growth_use_all` rows that pass the collator's noise-threshold filter, and an `ArgumentError`
+is raised if the column is absent. In the high-level `process_growth_models` and
+`process_ecorrap_models` functions the same choice is made with `growth_use_col`.
 `get_survival_entries` removes rows not suitable for survival regression and adds colony
 diameter at the time of the mortality event.
 
@@ -163,6 +170,17 @@ The `degree` keyword controls the degree of the polynomial fitted to log-transfo
 diameter. The default of 2 (quadratic) is appropriate for most EcoRRAP datasets. A higher
 degree may capture more complex growth curves but is more likely to overfit if the sample
 size per group is small.
+
+The `fit_target` keyword of `fit_growth_models` sets what the growth polynomial is regressed on.
+The default, `:bin_mean`, places each training record at its own log diameter and regresses on
+the mean growth rate (cm/yr diameter increment) of the training records in the same size bin,
+using the bins shared with survival fitting; `:records` regresses on each record's own growth
+rate instead. Train and test metrics are always computed against each record's own growth rate.
+
+The fitted growth curve is evaluated with a floor of zero at all sizes, because undisturbed
+growth is non-negative (shrinkage from disturbance is represented by other processes). For
+colonies larger than the largest size seen in training the curve is held at its value at that
+largest size instead of being extrapolated.
 
 Both functions return model objects that carry per-group fitted functions as well as
 train and test performance metrics including RMSE, R-squared, Pearson, Spearman, and
