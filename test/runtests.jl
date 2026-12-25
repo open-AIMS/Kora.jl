@@ -1944,7 +1944,7 @@ end
     end
 end
 
-@testset "Growth fitting target, curve floor and growth-use column" begin
+@testset "Growth fitting target and growth-use column" begin
     Polynomial = Kora.Polynomial
     coeffs = Kora.coeffs
 
@@ -2019,5 +2019,36 @@ end
         @test_throws ArgumentError Kora.get_growth_entries(
             select(df, Not(:growth_use_noise_k2)); use_col=:growth_use_noise_k2
         )
+    end
+
+    @testset "legacy growth_use column fallback" begin
+        legacy = DataFrame(
+            "area_t1_sqcm" => Union{Missing,Float64}[100.0, 120.0, 90.0],
+            "area_t2_sqcm" => Union{Missing,Float64}[200.0, 260.0, 100.0],
+            "Taxon" => ["Acropora", "Acropora", "Porites"],
+            "survival" => [1, 1, 1],
+            "growth_use" => ["yes", "no", "yes"],
+            "survival_use" => Union{Missing,Bool}[true, true, true],
+            "days_t1.t2" => Union{Missing,Float64}[365.0, 365.0, 365.0],
+            "cluster" => fill("Offshore_Northern", 3)
+        )
+        Kora.standardize_ecorrap_data!(legacy)
+        @test nonmissingtype(eltype(legacy.growth_use)) === Bool
+
+        # The default column is absent, so the legacy column is used with a warning
+        entries = @test_logs (:warn, r"falling back to the legacy `growth_use`") Kora.get_growth_entries(copy(legacy))
+        @test entries.size == [100.0, 90.0]
+        @test Kora.get_growth_entries(copy(legacy); use_col=:growth_use).size == entries.size
+
+        # No growth-use column at all: the error says so
+        none = select(legacy, Not(:growth_use))
+        err = try
+            Kora.get_growth_entries(none)
+            nothing
+        catch e
+            e
+        end
+        @test err isa ArgumentError
+        @test occursin("no `growth_use*` columns", err.msg)
     end
 end

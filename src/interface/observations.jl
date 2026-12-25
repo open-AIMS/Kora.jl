@@ -163,9 +163,10 @@ The returned DataFrame adds the following derived columns:
   column named by `use_col`.
 - `use_col::Symbol`: Name of the Bool column marking rows to use for growth fitting
   (default: `:growth_use_all`). Use `:growth_use_noise_k2` to keep only rows whose
-  annualised log area ratio is above the collator's noise threshold (`-2` sigma of the
-  functional group), with `:growth_use_all` as the unfiltered sensitivity option. An
-  `ArgumentError` is thrown if the column is absent from `standardized_data`.
+  annualised log area ratio is at or above the collator's noise threshold (`-2` sigma of the
+  functional group), with `:growth_use_all` as the unfiltered sensitivity option. If the default `:growth_use_all` is absent but the legacy `growth_use` column is
+  present, `growth_use` is used and a warning is logged. An `ArgumentError` is thrown if
+  the column is absent from `standardized_data`.
 
 # Returns
 - `DataFrame`: Filtered and augmented subset of `standardized_data` ready for
@@ -177,11 +178,20 @@ The returned DataFrame adds the following derived columns:
 function get_growth_entries(
     standardized_data::DataFrame; use_col::Symbol=:growth_use_all
 )::DataFrame
+    if use_col === :growth_use_all &&
+       !hasproperty(standardized_data, :growth_use_all) &&
+       hasproperty(standardized_data, :growth_use)
+        @warn "Column `growth_use_all` not found; falling back to the legacy `growth_use` column. " *
+              "Regenerate the dataset with a collator that writes `growth_use_all`." maxlog = 1
+        use_col = :growth_use
+    end
+
     if !hasproperty(standardized_data, use_col)
+        available = filter(n -> startswith(n, "growth_use"), names(standardized_data))
         throw(ArgumentError(
             "Growth-use column `$(use_col)` not found in the data; " *
-            "available columns include: " *
-            join(filter(n -> startswith(n, "growth_use"), names(standardized_data)), ", ")
+            (isempty(available) ? "the data has no `growth_use*` columns" :
+             "available columns include: " * join(available, ", "))
         ))
     end
 
@@ -339,7 +349,7 @@ function standardize_ecorrap_data!(df::DataFrame)::DataFrame
     # Normalise use-flag columns to Bool: parquet may emit native Bool (true/false)
     # or legacy String ("yes"/"no") depending on the source pipeline/vintage.
     for col in (
-        :growth_use_all, :survival_use,
+        :growth_use_all, :growth_use, :survival_use,
         :growth_use_noise_k2, :growth_use_no_neg, :growth_use_no_outlier
     )
         col in propertynames(df) || continue
