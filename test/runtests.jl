@@ -5,7 +5,16 @@ using Random
 using Statistics
 
 const RNG = Xoshiro(31173)
+# Kora does not load models on import, so register the bundled example models
+# (the defaults shipped in `assets/models`) for the whole test run.
+let dir = joinpath(pkgdir(Kora), "assets", "models")
+    Kora._set_models!(
+        Kora.load_models(joinpath(dir, "offshore_north_growth_models.json")),
+        Kora.load_models(joinpath(dir, "offshore_north_survival_models.json"))
+    )
+end
 const MODELS_AVAILABLE = !isnothing(Kora.growth_models) && !isnothing(Kora.survival_models)
+@assert MODELS_AVAILABLE "bundled example models failed to load"
 
 # Run `f(rng)` under two different global seeds with identically seeded rngs,
 # and once with a differently seeded rng. Any draw from the global RNG on the

@@ -62,7 +62,10 @@ using Random
 
 rng = Random.default_rng()
 
-reef = initialize_reef(; n_timesteps=75, n_locs=1, area=60.0, density=10, depths=7.0)
+gm = load_models(joinpath(pkgdir(Kora), "assets", "models", "offshore_north_growth_models.json"))
+sm = load_models(joinpath(pkgdir(Kora), "assets", "models", "offshore_north_survival_models.json"))
+
+reef = initialize_reef(; n_timesteps=75, n_locs=1, area=60.0, density=10, depths=7.0, growth_models=gm, survival_models=sm)
 initialize_coral_population!(reef; rng)
 environ = generate_example_environment(75, 1; rng)
 

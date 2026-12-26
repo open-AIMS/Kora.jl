@@ -4,8 +4,8 @@
 
 Kora ships with bundled growth and survival models fitted to offshore northern Great Barrier
 Reef data from the Ecological and Reef Restoration Action Program (EcoRRAP). These models
-are loaded automatically at startup and are used whenever `initialize_reef` is called without
-providing custom models.
+are not loaded on import. Load them with `load_models` from the package assets and pass them to
+`initialize_reef`, or supply custom models.
 
 If sites are in a different region, or if models constrained by a specific reef
 or time period are needed, custom models can be fitted from raw EcoRRAP demographic survey data. The fitting
@@ -253,7 +253,6 @@ environ = Kora.generate_example_environment(50, 20)
 Kora.run_model!(reef, environ; rng=Random.default_rng())
 ```
 
-Any call to `initialize_reef` that does not supply explicit model arguments falls back to
-the package-level defaults, which are the bundled offshore northern GBR models loaded from
-`assets/models/offshore_north_growth_models.json` and
-`assets/models/offshore_north_survival_models.json` at package load time.
+The bundled offshore northern GBR models are stored in `assets/models/offshore_north_growth_models.json` and
+`assets/models/offshore_north_survival_models.json`. They are not loaded on import, so load them with
+`load_models` when no custom models are fitted.

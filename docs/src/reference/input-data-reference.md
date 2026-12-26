@@ -130,9 +130,8 @@ Kora includes two bundled model files in the package assets directory.
 | `assets/models/offshore_north_growth_models.json` | Growth models fitted to offshore northern GBR data |
 | `assets/models/offshore_north_survival_models.json` | Survival models fitted to offshore northern GBR data |
 
-These files are loaded automatically when the package starts up. After loading, they are
-accessible as `Kora.growth_models` and `Kora.survival_models`. Any call to `initialize_reef`
-that does not supply explicit model arguments uses these defaults.
+These files are not loaded when the package is imported. Load them with `load_models` and pass the
+result to `initialize_reef`.
 
 ### File structure
 
@@ -262,8 +261,8 @@ reef = Kora.initialize_reef(;
     density=20,
     area=90.0,
     depths=9.0,
-    growth_models=Kora.growth_models,
-    survival_models=Kora.survival_models
+    growth_models=gm,
+    survival_models=sm
 )
 ```
 
@@ -277,8 +276,8 @@ reef = Kora.initialize_reef(;
 | `density` | `Union{Int64, Vector{Int64}}` | 20 | Maximum colony density in colonies per $\text{m}^2$; scalar applies to all locations, vector specifies per-location ceilings |
 | `area` | `Union{Real, Vector}` | 90.0 | Reef area available for coral cover in $\text{m}^2$; scalar or per-location vector |
 | `depths` | `Union{Float64, Vector{Float64}}` | 9.0 | Water depth in meters; controls bleaching mortality coefficients; scalar or per-location vector |
-| `growth_models` | `AbstractCoralBehavior` | `Kora.growth_models` | Fitted growth model collection, one function per functional group |
-| `survival_models` | `AbstractCoralBehavior` | `Kora.survival_models` | Fitted survival model collection, one function per functional group |
+| `growth_models` | `AbstractCoralBehavior` | `Kora.growth_models` | Fitted growth model collection, one function per functional group. The default is `nothing` unless models have been set, so pass models loaded with `load_models` |
+| `survival_models` | `AbstractCoralBehavior` | `Kora.survival_models` | Fitted survival model collection, one function per functional group. The default is `nothing` unless models have been set, so pass models loaded with `load_models` |
 
 ### Notes on parameter types
 
