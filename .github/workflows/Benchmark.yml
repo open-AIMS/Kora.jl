@@ -19,3 +19,6 @@ jobs:
         with:
           julia-version: '1.12'
           job-summary: 'true'
+          # Run the same benchmark script against both revisions, so a change to the script
+          # in a pull request is compared like for like.
+          bench-on: ${{ github.event.pull_request.head.sha }}
