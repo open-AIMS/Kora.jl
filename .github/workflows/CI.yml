@@ -13,10 +13,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ['1.12']
+        version: ['1.12', '1.13']
         os: [ubuntu-latest]
         # include:
-        #   - version: '1.12'
+        #   - version: '1.13'
         #     os: windows-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
