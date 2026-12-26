@@ -22,10 +22,13 @@ function assign_scalers!(reef_state::ReefState, x::Vector)::Nothing
 end
 
 """
-    set_population!(reef_state::ReefState, x::Vector; rng=Random.GLOBAL_RNG)::Nothing
+    set_population!(reef_state::ReefState, x::Vector; deterministic=false, rng=Random.GLOBAL_RNG)::Nothing
 
 Set the initial population state. Initial colony diameters are drawn with `rng`; pass a
-seeded RNG for reproducible initial populations.
+seeded RNG for reproducible initial populations. With `deterministic=true` the diameters
+are instead fixed quantiles of the same truncated log-normal (see
+[`initialize_coral_population!`](@ref)), independent of `rng`. This applies to the 6-row
+and 23-row cases and is ignored for the 41-row size-class case.
 
 `length(x)`-based dispatch on the population-shape rows: `6` is the plain
 per-group case (rows 2:6 are `group_proportions`), `> 16` (and `!=
@@ -41,6 +44,7 @@ function set_population!(
         3.751612251f0, 4.081622683f0, 4.487465256f0, 6.165751937f0, 7.153507902f0
     ],
     init_dhw_tol_std::Vector{Float32}=founder_dhw_tolerance_std(),
+    deterministic::Bool=false,
     rng::AbstractRNG=Random.GLOBAL_RNG
 )::Nothing
     pop_density = x[1]
@@ -80,7 +84,7 @@ function set_population!(
     initialize_coral_population!(
         reef_state, 1, total_initial_pop; group_proportions=proportions, size_dist=size_dist,
         init_dhw_tol_mean=init_dhw_tol_mean, init_dhw_tol_std=init_dhw_tol_std,
-        rng=rng
+        deterministic=deterministic, rng=rng
     )
 
     return nothing

@@ -7,6 +7,7 @@ using Random
 using Statistics, Bootstrap
 using CurveFit
 using StatsBase
+import StatsFuns
 
 using CSV, DataFrames, DimensionalData
 

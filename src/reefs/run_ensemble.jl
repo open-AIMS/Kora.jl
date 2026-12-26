@@ -49,6 +49,7 @@ end
         reef_state::ReefState,
         env_conditions::DimArray,
         ensemble_params::Matrix{Float64};
+        deterministic_init::Bool=false,
         rng::AbstractRNG=Random.GLOBAL_RNG
     )
 
@@ -74,6 +75,9 @@ rows as `recruits` and `self_seed` parameters forwarded to `run_model!`.
 - `ensemble_params` : Parameter matrix of shape `(n_params, n_members)`. Each
   column defines one ensemble member. Rows 1-16 are population parameters
   consumed by `set_population!`.
+- `deterministic_init` : If `true`, each member's initial colony diameters are set to
+  fixed quantiles of the group log-normal size distributions instead of random draws
+  (forwarded to `set_population!` as `deterministic=true`; default `false`).
 - `rng` : Random number generator (default: `Random.GLOBAL_RNG`).
 
 # Returns
@@ -103,6 +107,7 @@ function run_ensemble!(
     ],
     init_dhw_tol_std::Vector{Float32}=founder_dhw_tolerance_std(),
     h²::Float32=0.3f0,
+    deterministic_init::Bool=false,
     rng::AbstractRNG=Random.GLOBAL_RNG
 )
     return run_ensemble!(
@@ -113,6 +118,7 @@ function run_ensemble!(
         init_dhw_tol_mean=init_dhw_tol_mean,
         init_dhw_tol_std=init_dhw_tol_std,
         h²=h²,
+        deterministic_init=deterministic_init,
         rng=rng
     )
 end
@@ -127,6 +133,7 @@ function run_ensemble!(
     ],
     init_dhw_tol_std::Vector{Float32}=founder_dhw_tolerance_std(),
     h²::Float32=0.3f0,
+    deterministic_init::Bool=false,
     rng::AbstractRNG=Random.GLOBAL_RNG
 )
     n_ensemble = size(ensemble_params, 2)
@@ -141,7 +148,7 @@ function run_ensemble!(
         set_population!(
             reef_state, params;
             init_dhw_tol_mean=init_dhw_tol_mean, init_dhw_tol_std=init_dhw_tol_std,
-            rng=rng
+            deterministic=deterministic_init, rng=rng
         )
         if length(params) == 6 + 5 * 7
             # Part 5 v2 size-class case: set_population! already dispatched to
