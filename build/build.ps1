@@ -50,7 +50,7 @@ switch ($Mode) {
         $BuildLog = Join-Path $OutputDir "build.log"
         Write-Host "Build log: $BuildLog"
         Measure-Command {
-            juliac --verbose --project=$ProjectRoot --output-lib $LibStem `
+            juliac --project=$ProjectRoot --output-lib $LibStem `
                 --bundle $OutputDir --trim=safe --compile-ccallable --experimental $EntryFile `
                 *>&1 | Tee-Object -FilePath $BuildLog
         }
@@ -61,7 +61,7 @@ switch ($Mode) {
         $BuildLog = Join-Path $OutputDir "build.log"
         Write-Host "Build log: $BuildLog"
         Measure-Command {
-            juliac --verbose --project=$ProjectRoot --output-lib $LibStem `
+            juliac --project=$ProjectRoot --output-lib $LibStem `
                 --bundle $OutputDir --compile-ccallable --experimental $EntryFile `
                 *>&1 | Tee-Object -FilePath $BuildLog
         }
