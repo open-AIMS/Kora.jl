@@ -145,7 +145,7 @@ cover = coral_cover(reef)
 ### Fitting growth/survival models from EcoRRAP survey data
 
 Each row's functional group is read from the dataset's `functional_group` column, as written by
-the EcoRRAP data collator; no species mapping file is needed.
+the EcoRRAP data collator; no species mapping file is needed. Rows are selected for growth fitting with the dataset's `growth_use_all` column by default, and `growth_use_col=:growth_use_noise_k2` selects the noise-filtered rows instead.
 
 ```julia
 # Fit both growth and survival models together
