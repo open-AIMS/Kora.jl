@@ -124,9 +124,8 @@ Kora.viz.animate_population(
 ```
 
 This creates an animated GIF showing:
-- Histogram of colony diameters (top panel)
-- Size distribution changes as cohorts grow or die (middle)
-- DHW conditions over time (bottom), with a vertical line marking the current timestep
+- Histogram of colony diameters at the current timestep, which changes as cohorts grow or die (top panel)
+- DHW conditions over time (bottom panel), with a vertical line marking the current timestep
 
 Example output:
 
