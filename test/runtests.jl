@@ -1911,3 +1911,35 @@ end
         end
     end
 end
+
+@testset "Growth curve floor and hold above range" begin
+    Polynomial = Kora.Polynomial
+
+    @testset "PolyGrowthFunction" begin
+        # curve is log(x) - 1: negative below x = e
+        poly = Polynomial(Float32[-1.0, 1.0], :x)
+        f = Kora.PolyGrowthFunction(1.0f0, 0.5f0, 50.0f0, 10.0f0, poly)
+
+        # Floor at zero where the polynomial goes negative
+        @test f(1.5f0) == 0.0f0
+        @test f(10.0f0) ≈ log(10.0f0) - 1.0f0
+        # Below min_x returns min_y, floored at zero
+        @test f(0.5f0) == 0.5f0
+        f_neg = Kora.PolyGrowthFunction(1.0f0, -0.5f0, 50.0f0, 10.0f0, poly)
+        @test f_neg(0.5f0) == 0.0f0
+
+        # Held at the value at max_x for larger sizes (not extrapolated)
+        @test f(50.0f0) ≈ log(50.0f0) - 1.0f0
+        @test f(80.0f0) == f(50.0f0)
+        @test f(1000.0f0) == f(50.0f0)
+        # Still capped by max_y
+        f_cap = Kora.PolyGrowthFunction(1.0f0, 0.5f0, 50.0f0, 2.0f0, poly)
+        @test f_cap(1000.0f0) == 2.0f0
+
+        # Type stable and non-allocating for Float32
+        @test @inferred(f(7.0f0)) isa Float32
+        f(7.0f0)  # compile
+        @test (@allocated f(7.0f0)) == 0
+        @test (@allocated f(1000.0f0)) == 0
+    end
+end
