@@ -639,17 +639,49 @@ function _sample_lognormal_bounded(
     return out
 end
 
+const _DETERMINISTIC_INIT_PERM_SEED = 20250101
+
+"""
+    _quantile_lognormal_bounded(μ, σ, hi, n, grp)::Vector{Float32}
+
+Deterministic counterpart of `_sample_lognormal_bounded(μ, σ, 0.0, hi, n, rng)`.
+Colony `i` of `n` is placed at probability `p_i = (i - 0.5) / n` of the log-normal
+truncated to `(0, hi]`, i.e. `exp(μ + σ Φ⁻¹(p_i Φ((ln hi - μ) / σ)))`, capped at `hi`
+and stored as `Float32`.
+
+The quantiles are returned in a **fixed** permutation, `randperm(Xoshiro(20250101 + grp), n)`,
+which does not depend on the run `rng`. Downstream code indexes per-colony random draws by
+array position, so ascending quantiles would tie size to position (and hence to those
+draws); a fixed shuffle removes that coupling while keeping every run identical. The run
+`rng` is not consumed.
+"""
+function _quantile_lognormal_bounded(
+    μ::Float32, σ::Float32, hi::Float64, n::Int64, grp::Int
+)::Vector{Float32}
+    out = Vector{Float32}(undef, n)
+    n == 0 && return out
+    phi_hi = StatsFuns.normcdf((log(hi) - Float64(μ)) / Float64(σ))
+    for i in 1:n
+        p = (i - 0.5) / n
+        x = exp(Float64(μ) + Float64(σ) * StatsFuns.norminvcdf(p * phi_hi))
+        out[i] = Float32(min(x, hi))
+    end
+    return out[randperm(Xoshiro(_DETERMINISTIC_INIT_PERM_SEED + grp), n)]
+end
+
 """
     initialize_coral_population!(
         reef_state::ReefState,
         loc::Int64,
         target_pop_size::Int64;
         group_proportions::Vector{Float32}=[0.1f0, 0.2f0, 0.25f0, 0.2f0, 0.25f0],
+        deterministic::Bool=false,
         rng::AbstractRNG=Random.GLOBAL_RNG
     )::Nothing
 
     initialize_coral_population!(
         reef_state::ReefState;
+        deterministic::Bool=false,
         rng::AbstractRNG=Random.GLOBAL_RNG
     )
 
@@ -670,8 +702,17 @@ diameter vectors (cm) into `wild_population[1, loc, grp]`.
 - `group_proportions` : Proportion of the total population assigned to each
   functional group. Must sum to 1.0 (checked with `atol=1e-6`).
   Default: `[0.10, 0.20, 0.25, 0.20, 0.25]` matching the five bundled groups.
+- `deterministic` : If `false` (default), diameters are random draws from the truncated
+  log-normal. If `true`, colony `i` of `N` in a group is instead set to the
+  `(i - 0.5) / N` quantile of the same truncated log-normal, so the initial size
+  distribution (and therefore initial cover) is identical on every call and does not
+  depend on `rng`. The quantiles are stored in a fixed permutation
+  (`randperm(Xoshiro(20250101 + group), N)`) rather than in ascending order, because
+  per-colony random draws later in the model are indexed by array position.
+  Only the log-normal methods support this; the size-class (`size_class_weight`)
+  method draws uniformly within bins and is unchanged.
 - `rng` : Random number generator for reproducible diameter draws
-  (default: `Random.GLOBAL_RNG`).
+  (default: `Random.GLOBAL_RNG`). Not used for diameters when `deterministic=true`.
 
 # Returns
 `Nothing`
@@ -689,6 +730,7 @@ function initialize_coral_population!(
         3.751612251f0, 4.081622683f0, 4.487465256f0, 6.165751937f0, 7.153507902f0
     ],
     init_dhw_tol_std::Vector{Float32}=founder_dhw_tolerance_std(),
+    deterministic::Bool=false,
     rng::AbstractRNG=Random.GLOBAL_RNG
 )::Nothing
     # Verify proportions sum to 1
@@ -700,9 +742,12 @@ function initialize_coral_population!(
     for grp in 1:n_groups(reef_state)
         n_samples = round(Int, target_pop_size * group_proportions[grp])
         μ_g, σ_g = size_dist[grp]
-        initial_population = _sample_lognormal_bounded(
-            μ_g, σ_g, 0.0, Float64(maximum(edges[grp, :])), n_samples, rng
-        )
+        hi = Float64(maximum(edges[grp, :]))
+        initial_population = if deterministic
+            _quantile_lognormal_bounded(μ_g, σ_g, hi, Int64(n_samples), grp)
+        else
+            _sample_lognormal_bounded(μ_g, σ_g, 0.0, hi, n_samples, rng)
+        end
 
         update_wild_sample!(reef_state, 1, loc, grp, initial_population)
     end
@@ -727,12 +772,15 @@ function initialize_coral_population!(
 end
 function initialize_coral_population!(
     reef_state::ReefState;
+    deterministic::Bool=false,
     rng::AbstractRNG=Random.GLOBAL_RNG
 )::Nothing
     n_locs = n_locations(reef_state)
     sample_size = ceil(Int64, maximum(reef_state.carrying_capacity) * 5)
     for loc in 1:n_locs
-        initialize_coral_population!(reef_state, loc, sample_size; rng=rng)
+        initialize_coral_population!(
+            reef_state, loc, sample_size; deterministic=deterministic, rng=rng
+        )
     end
 end
 
