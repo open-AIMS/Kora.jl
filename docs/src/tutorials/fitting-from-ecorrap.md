@@ -253,7 +253,6 @@ environ = Kora.generate_example_environment(50, 20)
 Kora.run_model!(reef, environ; rng=Random.default_rng())
 ```
 
-Any call to `initialize_reef` that does not supply explicit model arguments falls back to
-the package-level defaults, which are the bundled offshore northern GBR models loaded from
-`assets/models/offshore_north_growth_models.json` and
-`assets/models/offshore_north_survival_models.json` at package load time.
+The bundled offshore northern GBR models are stored in `assets/models/offshore_north_growth_models.json` and
+`assets/models/offshore_north_survival_models.json`. They are not loaded on import, so load them with
+`load_models` when no custom models are fitted.

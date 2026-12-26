@@ -12,11 +12,15 @@ The following example runs 50 scenarios, varying only a DHW scaling factor appli
 
 ```julia
 using Kora
+
+# Load the bundled example models
+gm = load_models(joinpath(pkgdir(Kora), "assets", "models", "offshore_north_growth_models.json"))
+sm = load_models(joinpath(pkgdir(Kora), "assets", "models", "offshore_north_survival_models.json"))
 using Random
 
 rng = Random.default_rng()
 
-reef = initialize_reef(; n_timesteps=50, n_locs=5, area=200.0)
+reef = initialize_reef(; n_timesteps=50, n_locs=5, area=200.0, growth_models=gm, survival_models=sm)
 initialize_coral_population!(reef; rng=rng)
 environ = generate_example_environment(50, 5; rng=rng)
 
@@ -79,12 +83,12 @@ Both strategies are run with the same parameter matrix. The climate scenario col
 
 ```julia
 # Baseline run: no deployments
-reef_base = initialize_reef(; n_timesteps=50, n_locs=5, area=200.0)
+reef_base = initialize_reef(; n_timesteps=50, n_locs=5, area=200.0, growth_models=gm, survival_models=sm)
 initialize_coral_population!(reef_base; rng=Random.default_rng())
 results_base = run_ensemble!(reef_base, environ, baseline_params; rng=Random.default_rng())
 
 # Restoration run: configure deployment schedule in reef_restore before running
-reef_restore = initialize_reef(; n_timesteps=50, n_locs=5, area=200.0)
+reef_restore = initialize_reef(; n_timesteps=50, n_locs=5, area=200.0, growth_models=gm, survival_models=sm)
 initialize_coral_population!(reef_restore; rng=Random.default_rng())
 # ... set reef_restore.deployment_times here ...
 results_restore = run_ensemble!(reef_restore, environ, baseline_params; rng=Random.default_rng())

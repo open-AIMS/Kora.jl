@@ -24,11 +24,15 @@ For a single simulation run, `timeseries()` produces a plot showing total coral 
 
 ```julia
 using Kora
+
+# Load the bundled example models
+gm = load_models(joinpath(pkgdir(Kora), "assets", "models", "offshore_north_growth_models.json"))
+sm = load_models(joinpath(pkgdir(Kora), "assets", "models", "offshore_north_survival_models.json"))
 using Random
 
 rng = Random.default_rng()
 
-reef = initialize_reef(; n_timesteps=50, n_locs=1, area=300.0, density=9)
+reef = initialize_reef(; n_timesteps=50, n_locs=1, area=300.0, density=9, growth_models=gm, survival_models=sm)
 initialize_coral_population!(reef; rng)
 environ = generate_example_environment(50, 1; rng)
 

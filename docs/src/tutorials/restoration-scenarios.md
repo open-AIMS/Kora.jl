@@ -44,6 +44,10 @@ standard three-step sequence of initialisation, population seeding, and running.
 ```julia
 using Random, Kora
 
+# Load the bundled example models
+gm = load_models(joinpath(pkgdir(Kora), "assets", "models", "offshore_north_growth_models.json"))
+sm = load_models(joinpath(pkgdir(Kora), "assets", "models", "offshore_north_survival_models.json"))
+
 n_ts   = 50
 n_locs = 10
 reef_area = 90.0
@@ -57,7 +61,9 @@ baseline_reef = Kora.initialize_reef(;
     n_locs=n_locs,
     area=reef_area,
     density=15,
-    depths=9.0
+    depths=9.0,
+    growth_models=gm,
+    survival_models=sm
 )
 
 Kora.initialize_coral_population!(baseline_reef; rng=Random.default_rng())
@@ -80,7 +86,9 @@ restoration_reef = Kora.initialize_reef(;
     n_locs=n_locs,
     area=reef_area,
     density=15,
-    depths=9.0
+    depths=9.0,
+    growth_models=gm,
+    survival_models=sm
 )
 
 Kora.initialize_coral_population!(restoration_reef; rng=Random.default_rng())
@@ -133,12 +141,12 @@ cover_restorations = []
 for dhw in dhw_scenarios
     env_i = Kora.generate_environment(dhw)
 
-    b = Kora.initialize_reef(; n_timesteps=n_ts, n_locs=n_locs, area=reef_area, density=15)
+    b = Kora.initialize_reef(; n_timesteps=n_ts, n_locs=n_locs, area=reef_area, density=15, growth_models=gm, survival_models=sm)
     Kora.initialize_coral_population!(b; rng=Random.default_rng())
     Kora.run_model!(b, env_i; rng=Random.default_rng())
     push!(cover_baselines, Kora.coral_cover(b))
 
-    r = Kora.initialize_reef(; n_timesteps=n_ts, n_locs=n_locs, area=reef_area, density=15)
+    r = Kora.initialize_reef(; n_timesteps=n_ts, n_locs=n_locs, area=reef_area, density=15, growth_models=gm, survival_models=sm)
     Kora.initialize_coral_population!(r; rng=Random.default_rng())
     for deploy_year in [5, 10, 15]
         r.deployment_times[deploy_year, :, 1] .= 50.0f0

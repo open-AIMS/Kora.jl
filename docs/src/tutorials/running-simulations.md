@@ -9,14 +9,18 @@ This tutorial covers the full simulation workflow in detail. It builds on [Getti
 ```julia
 using Kora
 
+# Load the bundled example models
+gm = load_models(joinpath(pkgdir(Kora), "assets", "models", "offshore_north_growth_models.json"))
+sm = load_models(joinpath(pkgdir(Kora), "assets", "models", "offshore_north_survival_models.json"))
+
 reef = initialize_reef(;
     n_timesteps=75,
     n_locs=30,
     area=250.0,
     density=18,
     depths=9.0,
-    growth_models=Kora.growth_models,
-    survival_models=Kora.survival_models
+    growth_models=gm,
+    survival_models=sm
 )
 ```
 
@@ -32,7 +36,7 @@ The arguments are described below.
 
 `depths` is the water depth in meters. Depth controls the bleaching coefficient: deeper locations experience reduced bleaching for a given DHW value. Provide a scalar to use the same depth for every location, or a `Vector{Float64}`.
 
-`growth_models` and `survival_models` are the fitted polynomial model collections. The package-level defaults cover offshore northern Great Barrier Reef sites. Pass a collection loaded with `load_models` to use region-specific parameters.
+`growth_models` and `survival_models` are the fitted polynomial model collections. The bundled models cover offshore northern Great Barrier Reef sites. Load a collection with `load_models` to use region-specific parameters.
 
 Here is an example with per-location areas and depths.
 
@@ -46,8 +50,8 @@ reef = initialize_reef(;
     area=areas,
     density=18,
     depths=depths,
-    growth_models=Kora.growth_models,
-    survival_models=Kora.survival_models
+    growth_models=gm,
+    survival_models=sm
 )
 ```
 
