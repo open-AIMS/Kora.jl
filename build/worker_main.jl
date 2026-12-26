@@ -59,7 +59,7 @@
 module KoraWorker
 
 using Kora
-using Random: Xoshiro
+using Random: AbstractRNG, Xoshiro, default_rng
 using Statistics: quantile
 
 # ---------------------------------------------------------------------------
@@ -268,10 +268,26 @@ function _apply_deployment!(
     return nothing
 end
 
+# Store a 4-byte value at 0-based word offset `word`, little-endian.
+function put_word!(bytes::Vector{UInt8}, word::Int, value::UInt32)::Nothing
+    base = 4 * word
+    bytes[base + 1] = value % UInt8
+    bytes[base + 2] = (value >> 8) % UInt8
+    bytes[base + 3] = (value >> 16) % UInt8
+    bytes[base + 4] = (value >> 24) % UInt8
+    return nothing
+end
+
+put_word!(bytes::Vector{UInt8}, word::Int, value::Float32)::Nothing =
+    put_word!(bytes, word, reinterpret(UInt32, value))
+
 # ---------------------------------------------------------------------------
 # Simulation entry — returns WORKER_RESULT_BYTES raw bytes
 # ---------------------------------------------------------------------------
-function run_simulation(p)::Vector{UInt8}
+# `rng` drives the initial population and the ensemble. It is a parameter so the
+# Wasm build (build/wasm_main.jl) can pass an explicit Xoshiro: the default
+# task-local RNG needs `jl_get_current_task`, which does not exist there.
+function run_simulation(p, rng::AbstractRNG=default_rng())::Vector{UInt8}
     # Part 10: run length now comes from the request, not a fixed constant.
     # A zero/missing n_timesteps (shouldn't happen from a current client)
     # falls back to the historical default rather than erroring.
@@ -317,7 +333,7 @@ function run_simulation(p)::Vector{UInt8}
         growth_models=gm,
         survival_models=sm
     )
-    Kora.initialize_coral_population!(reef)
+    Kora.initialize_coral_population!(reef; rng=rng)
     _apply_deployment!(
         reef, n_ts, p.deploy_volumes, Int(p.deploy_start_year), Int(p.deploy_cadence_years)
     )
@@ -332,7 +348,8 @@ function run_simulation(p)::Vector{UInt8}
         deploy_dhw_tol=p.deploy_dhw_tolerance,
         init_dhw_tol_mean=collect(p.init_dhw_tol_mean),
         init_dhw_tol_std=collect(p.init_dhw_tol_std),
-        h²=p.recruit_heritability
+        h²=p.recruit_heritability,
+        rng=rng
     )
 
     valid_mask = [!any(isnan, results.cover[:, 1, r]) for r in 1:n_members]
@@ -386,59 +403,56 @@ function run_simulation(p)::Vector{UInt8}
     end
 
     # ---- Serialise to wire layout ----
-    buf = IOBuffer()
-    buf.append = true  # ensure writes append
+    # Every field is 4 bytes, so the result is one zero-filled byte buffer
+    # written at increasing word offsets. (Not an IOBuffer: under WasmTarget,
+    # `write(::IOBuffer, x)` is lowered to a console print and fails.)
+    result = zeros(UInt8, WORKER_RESULT_BYTES)
 
     # n_valid_runs (u32)
-    write(buf, UInt32(n_valid))
+    put_word!(result, 0, UInt32(n_valid))
+    word = 1
 
     # covers[MAX_RUNS * MAX_TIMESTEPS] f32, run-major, zero-padded for unused
     # runs AND for timesteps beyond n_ts (Part 10 capacity buffer).
-    covers_flat = zeros(Float32, MAX_RUNS * MAX_TIMESTEPS)
     for (col, r) in enumerate(valid_indices)
-        base = (col - 1) * MAX_TIMESTEPS
+        base = word + (col - 1) * MAX_TIMESTEPS
         for t in 1:n_ts
-            covers_flat[base + t] = Float32(results.cover[t, 1, r])
+            put_word!(result, base + t - 1, Float32(results.cover[t, 1, r]))
         end
     end
-    write(buf, covers_flat)
+    word += MAX_RUNS * MAX_TIMESTEPS
 
     # summary: lower, median, upper — each [[f32; N_GROUPS]; MAX_TIMESTEPS]
     # row-major, i.e. [t=1,g=1..5], [t=2,g=1..5], ..., [t=MAX_TIMESTEPS,g=1..5].
-    # Rows beyond n_ts are zero padding out to capacity.
+    # Rows beyond n_ts stay zero.
     for stat_mat in (lower_mat, median_mat, upper_mat)
-        for t in 1:MAX_TIMESTEPS
-            for g in 1:N_GROUPS
-                write(buf, t <= n_ts ? stat_mat[t, g] : 0f0)
-            end
+        for t in 1:n_ts, g in 1:N_GROUPS
+            put_word!(result, word + (t - 1) * N_GROUPS + g - 1, stat_mat[t, g])
         end
+        word += MAX_TIMESTEPS * N_GROUPS
     end
 
     # dhw[MAX_TIMESTEPS] f32 -- per-timestep DHW magnitude for the single
-    # simulated site, zero-padded beyond n_ts.
-    for t in 1:MAX_TIMESTEPS
-        write(buf, t <= n_ts ? dhw_mat[t, 1] : 0f0)
+    # simulated site, zero beyond n_ts.
+    for t in 1:n_ts
+        put_word!(result, word + t - 1, dhw_mat[t, 1])
     end
+    word += MAX_TIMESTEPS
 
     # tolerance: lower, median, upper — same [[f32; N_GROUPS]; MAX_TIMESTEPS]
     # row-major layout as summary, appended before n_timesteps so existing
     # offsets don't move.
     for stat_mat in (tol_lower_mat, tol_median_mat, tol_upper_mat)
-        for t in 1:MAX_TIMESTEPS
-            for g in 1:N_GROUPS
-                write(buf, t <= n_ts ? stat_mat[t, g] : 0f0)
-            end
+        for t in 1:n_ts, g in 1:N_GROUPS
+            put_word!(result, word + (t - 1) * N_GROUPS + g - 1, stat_mat[t, g])
         end
+        word += MAX_TIMESTEPS * N_GROUPS
     end
 
     # n_timesteps (u32) -- actual run length, appended last so existing
     # offsets stay stable (Part 10).
-    write(buf, UInt32(n_ts))
-
-    result = take!(buf)
-    length(result) == WORKER_RESULT_BYTES || error(
-        "result size mismatch: wrote $(length(result)), expected $WORKER_RESULT_BYTES"
-    )
+    put_word!(result, word, UInt32(n_ts))
+    (word + 1) * 4 == WORKER_RESULT_BYTES || error("result layout size mismatch")
     return result
 end
 
