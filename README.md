@@ -126,8 +126,12 @@ julia> ] add CairoMakie
 ```julia
 using Kora
 
+# Load the bundled example models
+gm = load_models(joinpath(pkgdir(Kora), "assets", "models", "offshore_north_growth_models.json"))
+sm = load_models(joinpath(pkgdir(Kora), "assets", "models", "offshore_north_survival_models.json"))
+
 # Initialize reef state (75 timesteps, 1 location, 60 m² area)
-reef = initialize_reef(n_timesteps=75, n_locs=1, area=60.0, density=10, depths=7.0)
+reef = initialize_reef(n_timesteps=75, n_locs=1, area=60.0, density=10, depths=7.0, growth_models=gm, survival_models=sm)
 
 # Generate example environmental conditions (DHW time series)
 env = generate_example_environment(75, 1)

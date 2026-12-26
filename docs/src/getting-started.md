@@ -19,7 +19,7 @@ Pkg.add("Kora")
 
 ## Loading the Package
 
-Load Kora with `using Kora`. The bundled growth and survival models are loaded automatically at startup and are available as `Kora.growth_models` and `Kora.survival_models`. Manual loading is not required.
+Load Kora with `using Kora`. The bundled growth and survival models are not loaded on import. Load them from the package assets with `load_models` and pass them to `initialize_reef`, as shown below. Alternatively, supply models fitted to your own data.
 
 These bundled models were fitted to offshore northern Great Barrier Reef sites. They are provided for demonstration purposes only. Any serious application should use models fitted to survey data from the target region. See the [Fitting Models from EcoRRAP Data](tutorials/fitting-from-ecorrap.md) tutorial for guidance on fitting and supplying custom models.
 
@@ -32,13 +32,16 @@ using Kora
 `initialize_reef` allocates a `ReefState` object that holds all simulation state. The call below sets up a reef with 50 annual timesteps, 10 locations, a reef area of 200 $\text{m}^2$ per location, and an initial colony density of 15 colonies per $\text{m}^2$.
 
 ```julia
+gm = load_models(joinpath(pkgdir(Kora), "assets", "models", "offshore_north_growth_models.json"))
+sm = load_models(joinpath(pkgdir(Kora), "assets", "models", "offshore_north_survival_models.json"))
+
 reef = initialize_reef(;
     n_timesteps=50,
     n_locs=10,
     area=200.0,
     density=15,
-    growth_models=Kora.growth_models,
-    survival_models=Kora.survival_models
+    growth_models=gm,
+    survival_models=sm
 )
 ```
 

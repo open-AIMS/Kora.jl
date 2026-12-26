@@ -4,8 +4,8 @@
 
 Kora ships with bundled growth and survival models fitted to offshore northern Great Barrier
 Reef data from the Ecological and Reef Restoration Action Program (EcoRRAP). These models
-are loaded automatically at startup and are used whenever `initialize_reef` is called without
-providing custom models.
+are not loaded on import. Load them with `load_models` from the package assets and pass them to
+`initialize_reef`, or supply custom models.
 
 If sites are in a different region, or if models constrained by a specific reef
 or time period are needed, custom models can be fitted from raw EcoRRAP demographic survey data. The fitting
