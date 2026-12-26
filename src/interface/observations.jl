@@ -128,18 +128,21 @@ function adaptive_min_sample_binning(data::Vector, min_samples::Int64)::Vector{I
 end
 
 """
-    get_growth_entries(standardized_data::DataFrame)::DataFrame
+    get_growth_entries(
+        standardized_data::DataFrame; use_col::Symbol=:growth_use_all
+    )::DataFrame
 
 Extract and prepare rows suitable for growth model fitting from a standardized
 EcoRRAP demographic dataset.
 
-Rows are kept when `growth_use == true`, `survival_use == true`, and both
+Rows are kept when the `use_col` flag (default `growth_use_all`) is `true`,
+`survival_use == true`, and both
 `size` and `sizenext` are present (not `missing`). A `missing` use-flag is
 treated as `false`. Rows with no recorded date between observations
 (`days_t1.t2` missing) or a non-positive interval (`days_t1.t2 <= 0`, e.g.
 same-day duplicate observations or mortality-imputed rows where `t2` is
 backfilled from `t1`'s last known size) are excluded by forcing their
-`growth_use` to `false` -- an annualised rate is undefined over a zero-day
+`use_col` flag to `false` -- an annualised rate is undefined over a zero-day
 interval. Transitions with zero or negative linear extension (partial
 mortality, fragmentation, or measurement noise) are otherwise retained rather
 than dropped, so the fitted growth rate reflects net demographic change
@@ -156,8 +159,14 @@ The returned DataFrame adds the following derived columns:
 
 # Arguments
 - `standardized_data::DataFrame`: Output of `standardize_ecorrap_data!`. Must
-  contain columns `growth_use`, `survival_use`, `size`, `sizenext`, `taxa`,
-  and `days_t1.t2`.
+  contain columns `survival_use`, `size`, `sizenext`, `taxa`, `days_t1.t2` and the
+  column named by `use_col`.
+- `use_col::Symbol`: Name of the Bool column marking rows to use for growth fitting
+  (default: `:growth_use_all`). Use `:growth_use_noise_k2` to keep only rows whose
+  annualised log area ratio is at or above the collator's noise threshold (`-2` sigma of the
+  functional group), with `:growth_use_all` as the unfiltered sensitivity option. If the default `:growth_use_all` is absent but the legacy `growth_use` column is
+  present, `growth_use` is used and a warning is logged. An `ArgumentError` is thrown if
+  the column is absent from `standardized_data`.
 
 # Returns
 - `DataFrame`: Filtered and augmented subset of `standardized_data` ready for
@@ -166,7 +175,26 @@ The returned DataFrame adds the following derived columns:
 # See Also
 `standardize_ecorrap_data!`, `get_survival_entries`, `organize_functional_groups`
 """
-function get_growth_entries(standardized_data::DataFrame)::DataFrame
+function get_growth_entries(
+    standardized_data::DataFrame; use_col::Symbol=:growth_use_all
+)::DataFrame
+    if use_col === :growth_use_all &&
+       !hasproperty(standardized_data, :growth_use_all) &&
+       hasproperty(standardized_data, :growth_use)
+        @warn "Column `growth_use_all` not found; falling back to the legacy `growth_use` column. " *
+              "Regenerate the dataset with a collator that writes `growth_use_all`." maxlog = 1
+        use_col = :growth_use
+    end
+
+    if !hasproperty(standardized_data, use_col)
+        available = filter(n -> startswith(n, "growth_use"), names(standardized_data))
+        throw(ArgumentError(
+            "Growth-use column `$(use_col)` not found in the data; " *
+            (isempty(available) ? "the data has no `growth_use*` columns" :
+             "available columns include: " * join(available, ", "))
+        ))
+    end
+
     # Construct masks to remove unused and missing data
 
     # Do not use growth data marked for use with no dates between observations,
@@ -175,16 +203,16 @@ function get_growth_entries(standardized_data::DataFrame)::DataFrame
     # annualised rate is undefined for a zero-day interval and would divide by
     # zero.
     # Materialise the column first — Parquet2-backed columns are read-only.
-    standardized_data[!, :growth_use] = Vector{Union{Missing,Bool}}(standardized_data[!, :growth_use])
+    standardized_data[!, use_col] = Vector{Union{Missing,Bool}}(standardized_data[!, use_col])
     days_col = standardized_data[!, DAYS_COL]
     growth_use_check = ismissing.(days_col) .| (coalesce.(days_col, 1) .<= 0)
-    standardized_data[growth_use_check, :growth_use] .= false
+    standardized_data[growth_use_check, use_col] .= false
 
     # Every component must resolve to `true`/`false`, never `missing`: a
     # `missing` anywhere in the row mask throws when used to index. A missing
     # use-flag means "not marked for use", and a row missing either area has no
     # computable growth increment.
-    growth_mask = coalesce.(standardized_data.growth_use, false)
+    growth_mask = coalesce.(standardized_data[!, use_col], false)
     survived_mask = coalesce.(standardized_data.survival_use, false)
     complete_area_mask =
         .!ismissing.(standardized_data.size) .&& .!ismissing.(standardized_data.sizenext)
@@ -320,7 +348,10 @@ function standardize_ecorrap_data!(df::DataFrame)::DataFrame
 
     # Normalise use-flag columns to Bool: parquet may emit native Bool (true/false)
     # or legacy String ("yes"/"no") depending on the source pipeline/vintage.
-    for col in (:growth_use, :survival_use)
+    for col in (
+        :growth_use_all, :growth_use, :survival_use,
+        :growth_use_noise_k2, :growth_use_no_neg, :growth_use_no_outlier
+    )
         col in propertynames(df) || continue
         raw = df[!, col]
         if nonmissingtype(eltype(raw)) <: AbstractString
@@ -456,7 +487,8 @@ end
         reef::Union{String,Nothing}=nothing,
         n_bins::Int=10,
         rng::AbstractRNG=Random.default_rng(),
-        group_col::Symbol=:functional_group
+        group_col::Symbol=:functional_group,
+        site_col::Symbol=:site_code
     )::OrderedDict
 
 Build an ordered mapping from functional group name to train/test-split
@@ -479,6 +511,8 @@ assemble the raw records (grouped by the data's `group_col` column), then applie
   (default: 10).
 - `rng::AbstractRNG`: Random number generator for reproducible train/test splits.
 - `group_col::Symbol`: Column holding each record's functional group.
+- `site_col::Symbol`: Column used as the spatial blocking unit by `train_test_split!`
+  (default: `:site_code`, the reef). Use a finer column (e.g. `:plot_uid`) to block by plot.
 
 # Returns
 - `OrderedDict{String, DataFrame}`: Keys are functional group names from
@@ -496,12 +530,14 @@ function organize_functional_groups(
     reef::Union{String,Nothing}=nothing,
     n_bins=10,
     rng::AbstractRNG=Random.default_rng(),
-    group_col::Symbol=:functional_group
+    group_col::Symbol=:functional_group,
+    site_col::Symbol=:site_code
 )::OrderedDict
     groupings = OrderedDict(
         fg => train_test_split!(
             collate_functional_groups(fg, gdf, cluster_name; reef_name=reef, group_col),
             n_bins;
+            site_col,
             rng
         )
         for fg in target_groups
@@ -534,8 +570,12 @@ end
 
 Split coral demographic data into training and test sets using spatially blocked splitting and size-stratified binning.
 
-To avoid pseudoreplication and spatial autocorrelation, the split is performed at the site level (defined by `site_col`).
-Approximately 60% of sites are assigned to the training set and 40% to the test set.
+Records are split by the unique values of `site_col` (default `:site_code`, the reef): 60% of the values are
+assigned to the training set and the rest to the test set, so no value appears in both sets. Blocking by a
+finer column (e.g. `:plot_uid`) gives a finer spatial block.
+
+If `site_col` has only one unique value, the split falls back to a random observation-level 60/40 split, in
+which repeat records of the same colony can fall in both sets.
 
 The function then ensures that each size bin (created via `adaptive_min_sample_binning`) contains observations
 in both the training and test sets. If a bin is empty in either set, it is merged with its neighbor
@@ -551,7 +591,7 @@ survival/interval pairing).
 # Arguments
 - `df` : Coral demographic data containing at minimum `logdiam`, `surv`, `days_t1.t2`, and `site_col` columns
 - `n_bins` : Target number of size bins for stratification
-- `site_col` : Column name used for spatial blocking (default: `:site_code`)
+- `site_col` : Column whose unique values are the blocking units (default: `:site_code`)
 - `rng` : Random number generator for reproducible splitting (default: `Random.default_rng()`)
 
 # Modifications

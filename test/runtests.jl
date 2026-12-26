@@ -1605,13 +1605,13 @@ end
     # `Taxon`/`survival` are mixed-case to exercise the lowercasing step, and the
     # numeric columns are `Union{Missing,...}` because parquet emits real nulls
     # where the upstream R pipeline used to write the string "NA".
-    function raw_frame(growth_use, survival_use; area_t1=[100.0, 120.0, 150.0])
+    function raw_frame(growth_use_all, survival_use; area_t1=[100.0, 120.0, 150.0])
         return DataFrame(
             "area_t1_sqcm" => Vector{Union{Missing,Float64}}(area_t1),
             "area_t2_sqcm" => Vector{Union{Missing,Float64}}([200.0, 260.0, 310.0]),
             "Taxon" => ["Acropora", "Acropora", "Porites"],
             "survival" => [1, 1, 1],
-            "growth_use" => growth_use,
+            "growth_use_all" => growth_use_all,
             "survival_use" => survival_use,
             "days_t1.t2" => Vector{Union{Missing,Float64}}([365.0, 365.0, 365.0]),
             "cluster" => ["Offshore_Northern", "Offshore_Central", "Offshore_Southern"]
@@ -1625,9 +1625,9 @@ end
         )
         Kora.standardize_ecorrap_data!(df)
 
-        @test nonmissingtype(eltype(df.growth_use)) === Bool
+        @test nonmissingtype(eltype(df.growth_use_all)) === Bool
         @test nonmissingtype(eltype(df.survival_use)) === Bool
-        @test isequal(df.growth_use, [true, false, missing])
+        @test isequal(df.growth_use_all, [true, false, missing])
         @test isequal(df.survival_use, [true, true, false])
     end
 
@@ -1638,9 +1638,9 @@ end
         )
         Kora.standardize_ecorrap_data!(df)
 
-        @test nonmissingtype(eltype(df.growth_use)) === Bool
+        @test nonmissingtype(eltype(df.growth_use_all)) === Bool
         @test nonmissingtype(eltype(df.survival_use)) === Bool
-        @test isequal(df.growth_use, [true, false, missing])
+        @test isequal(df.growth_use_all, [true, false, missing])
         @test isequal(df.survival_use, [true, true, false])
     end
 
@@ -1651,7 +1651,7 @@ end
         )
         Kora.standardize_ecorrap_data!(df)
 
-        @test df.growth_use == [true, false, true]
+        @test df.growth_use_all == [true, false, true]
         @test df.survival_use == [true, false, false]
     end
 
@@ -1683,7 +1683,7 @@ end
         once = copy(df)
         Kora.standardize_ecorrap_data!(df)
 
-        @test isequal(df.growth_use, once.growth_use)
+        @test isequal(df.growth_use_all, once.growth_use_all)
         @test isequal(df.survival_use, once.survival_use)
         @test df.cluster == once.cluster
         @test propertynames(df) == propertynames(once)
@@ -1712,7 +1712,7 @@ end
         # Regression: the old `size .!= \"NA\"` guard dated from R-written CSVs.
         # Against collator parquet (real nulls) it yields `missing` rather than
         # `false`, which propagates into the row mask and throws on indexing.
-        # The collator does not couple `growth_use` to size presence, so a
+        # The collator does not couple `growth_use_all` to size presence, so a
         # flagged row with a null area is reachable.
         df = raw_frame(
             Union{Missing,Bool}[true, true, true],
@@ -1941,5 +1941,114 @@ end
         f(7.0f0)  # compile
         @test (@allocated f(7.0f0)) == 0
         @test (@allocated f(1000.0f0)) == 0
+    end
+end
+
+@testset "Growth fitting target and growth-use column" begin
+    Polynomial = Kora.Polynomial
+    coeffs = Kora.coeffs
+
+    # Least-squares polynomial in log(x), independent of the package implementation.
+    function ls_poly(x, y, degree)
+        X = hcat((log.(Float64.(x)) .^ p for p in 0:degree)...)
+        return X \ Float64.(y)
+    end
+
+    # Grouped frame: two training bins with several records each, plus test rows.
+    function growth_group_frame()
+        diam = Float32[2, 3, 4, 5, 20, 25, 30, 40, 3, 30]
+        rate = Float32[1.0, 2.0, 3.0, 6.0, 4.0, 5.0, 9.0, 10.0, 7.0, 8.0]
+        return DataFrame(;
+            diam=diam,
+            growth_rate=rate,
+            class_train=[1, 1, 1, 1, 2, 2, 2, 2, 0, 0],
+            class_test=[0, 0, 0, 0, 0, 0, 0, 0, 1, 2]
+        )
+    end
+
+    @testset "fit_growth_models fit_target" begin
+        df = growth_group_frame()
+        groupings() = Kora.OrderedDict("g" => copy(df))
+        train = df[df.class_train .> 0, :]
+
+        # :bin_mean (default): own log(diam), response is the per-bin mean growth
+        bin_means = Dict(b => mean(train.growth_rate[train.class_train .== b]) for b in (1, 2))
+        y_bin = [bin_means[b] for b in train.class_train]
+        expected = ls_poly(train.diam, y_bin, 2)
+        fit = Kora.fit_growth_models(groupings())
+        @test collect(coeffs(fit.models[1].poly)) ≈ expected rtol = 1e-3
+        fit_explicit = Kora.fit_growth_models(groupings(); fit_target=:bin_mean)
+        @test coeffs(fit_explicit.models[1].poly) == coeffs(fit.models[1].poly)
+
+        # :records reproduces the previous behaviour (each record's own growth)
+        expected_rec = ls_poly(train.diam, train.growth_rate, 2)
+        fit_rec = Kora.fit_growth_models(groupings(); fit_target=:records)
+        @test collect(coeffs(fit_rec.models[1].poly)) ≈ expected_rec rtol = 1e-3
+        @test coeffs(fit_rec.models[1].poly) != coeffs(fit.models[1].poly)
+
+        # Metrics are present and of the same shape for both targets
+        @test keys(fit.performance) == keys(fit_rec.performance)
+
+        @test_throws ArgumentError Kora.fit_growth_models(groupings(); fit_target=:nope)
+    end
+
+    @testset "get_growth_entries use_col" begin
+        df = DataFrame(
+            "area_t1_sqcm" => Union{Missing,Float64}[100.0, 120.0, 150.0, 90.0],
+            "area_t2_sqcm" => Union{Missing,Float64}[200.0, 260.0, 310.0, 100.0],
+            "Taxon" => ["Acropora", "Acropora", "Porites", "Porites"],
+            "survival" => [1, 1, 1, 1],
+            "growth_use_all" => Union{Missing,Bool}[true, true, true, true],
+            "growth_use_noise_k2" => ["yes", "no", "yes", "no"],
+            "survival_use" => Union{Missing,Bool}[true, true, true, true],
+            "days_t1.t2" => Union{Missing,Float64}[365.0, 365.0, 0.0, 365.0],
+            "cluster" => fill("Offshore_Northern", 4)
+        )
+        Kora.standardize_ecorrap_data!(df)
+        # String flags are normalised to Bool for the new columns too
+        @test eltype(df.growth_use_noise_k2) <: Union{Missing,Bool}
+
+        default = Kora.get_growth_entries(copy(df))
+        @test default.size == [100.0, 120.0, 90.0]
+
+        k2 = Kora.get_growth_entries(copy(df); use_col=:growth_use_noise_k2)
+        # Row 2 and 4 are unflagged; row 3 is flagged but has a zero-day interval
+        @test k2.size == [100.0]
+        @test k2.size != default.size
+
+        @test_throws ArgumentError Kora.get_growth_entries(
+            select(df, Not(:growth_use_noise_k2)); use_col=:growth_use_noise_k2
+        )
+    end
+
+    @testset "legacy growth_use column fallback" begin
+        legacy = DataFrame(
+            "area_t1_sqcm" => Union{Missing,Float64}[100.0, 120.0, 90.0],
+            "area_t2_sqcm" => Union{Missing,Float64}[200.0, 260.0, 100.0],
+            "Taxon" => ["Acropora", "Acropora", "Porites"],
+            "survival" => [1, 1, 1],
+            "growth_use" => ["yes", "no", "yes"],
+            "survival_use" => Union{Missing,Bool}[true, true, true],
+            "days_t1.t2" => Union{Missing,Float64}[365.0, 365.0, 365.0],
+            "cluster" => fill("Offshore_Northern", 3)
+        )
+        Kora.standardize_ecorrap_data!(legacy)
+        @test nonmissingtype(eltype(legacy.growth_use)) === Bool
+
+        # The default column is absent, so the legacy column is used with a warning
+        entries = @test_logs (:warn, r"falling back to the legacy `growth_use`") Kora.get_growth_entries(copy(legacy))
+        @test entries.size == [100.0, 90.0]
+        @test Kora.get_growth_entries(copy(legacy); use_col=:growth_use).size == entries.size
+
+        # No growth-use column at all: the error says so
+        none = select(legacy, Not(:growth_use))
+        err = try
+            Kora.get_growth_entries(none)
+            nothing
+        catch e
+            e
+        end
+        @test err isa ArgumentError
+        @test occursin("no `growth_use*` columns", err.msg)
     end
 end
