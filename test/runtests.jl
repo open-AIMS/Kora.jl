@@ -302,6 +302,148 @@ end
         end
     end
 
+    @testset "Deterministic Initial Population" begin
+        if isnothing(Kora.growth_models) || isnothing(Kora.survival_models)
+            @warn "Skipping deterministic init tests: pre-fitted models not available"
+        else
+            edges = Kora.bin_edges()
+            sd = Kora.size_distribution()
+            props = Float32[0.1, 0.2, 0.25, 0.2, 0.25]
+            n_target = 2000
+            new_reef1() = Kora.initialize_reef(; n_timesteps=5, n_locs=1, density=10, area=100.0)
+            grp_pop(reef, grp) = reef.wild_population[1, 1, grp]
+
+            # Default path is bit-identical to the plain rejection sampler with the same rng
+            reef_ref = new_reef1()
+            Kora.initialize_coral_population!(reef_ref, 1, n_target; rng=Xoshiro(7))
+            reef_off = new_reef1()
+            Kora.initialize_coral_population!(
+                reef_off, 1, n_target; deterministic=false, rng=Xoshiro(7)
+            )
+            rng_manual = Xoshiro(7)
+            for grp in 1:5
+                n = round(Int, n_target * props[grp])
+                hi = Float64(maximum(edges[grp, :]))
+                expected = Kora._sample_lognormal_bounded(
+                    sd[grp][1], sd[grp][2], 0.0, hi, n, rng_manual
+                )
+                @test grp_pop(reef_ref, grp) == expected
+                @test grp_pop(reef_off, grp) == expected
+            end
+
+            # deterministic=true: independent of rng, correct counts and support
+            reef_a = new_reef1()
+            Kora.initialize_coral_population!(
+                reef_a, 1, n_target; deterministic=true, rng=Xoshiro(1)
+            )
+            reef_b = new_reef1()
+            Kora.initialize_coral_population!(
+                reef_b, 1, n_target; deterministic=true, rng=Xoshiro(999)
+            )
+            # Positional (WASM-style) methods: 4 args equals the default, 5 args matches the keyword method
+            reef_w4 = new_reef1()
+            Kora.initialize_coral_population!(reef_w4, 1, n_target, Xoshiro(7))
+            reef_w5f = new_reef1()
+            Kora.initialize_coral_population!(reef_w5f, 1, n_target, Xoshiro(7), false)
+            reef_w5t = new_reef1()
+            Kora.initialize_coral_population!(reef_w5t, 1, n_target, Xoshiro(1), true)
+            for grp in 1:5
+                @test grp_pop(reef_w4, grp) == grp_pop(reef_ref, grp)
+                @test grp_pop(reef_w5f, grp) == grp_pop(reef_ref, grp)
+                @test grp_pop(reef_w5t, grp) == grp_pop(reef_a, grp)
+            end
+
+            for grp in 1:5
+                pop_a = grp_pop(reef_a, grp)
+                n = round(Int, n_target * props[grp])
+                hi = Float64(maximum(edges[grp, :]))
+                @test pop_a == grp_pop(reef_b, grp)
+                @test length(pop_a) == n
+                @test eltype(pop_a) == Float32
+                @test all(d -> 0 < d <= hi, pop_a)
+
+                # Empirical CDF matches the analytic truncated log-normal CDF
+                μ, σ = Float64(sd[grp][1]), Float64(sd[grp][2])
+                phi_hi = Kora.StatsFuns.normcdf((log(hi) - μ) / σ)
+                trunc_cdf(x) = Kora.StatsFuns.normcdf((log(x) - μ) / σ) / phi_hi
+                sorted = sort(Float64.(pop_a))
+                ks = maximum(abs(trunc_cdf(sorted[i]) - (i - 0.5) / n) for i in 1:n)
+                @test ks < 1e-5
+                for b in edges[grp, 2:end-1]
+                    ecdf_b = count(<=(Float64(b)), sorted) / n
+                    @test isapprox(ecdf_b, trunc_cdf(Float64(b)); atol=1.0 / n)
+                end
+
+                # Order is a fixed permutation of the ascending quantiles, not sorted
+                @test !issorted(pop_a)
+                @test sort(pop_a) == sort(
+                    Kora._quantile_lognormal_bounded(
+                        sd[grp][1], sd[grp][2], hi, Int64(n), grp
+                    )
+                )
+                @test pop_a == Kora._quantile_lognormal_bounded(
+                    sd[grp][1], sd[grp][2], hi, Int64(n), grp
+                )
+            end
+
+            # Fixed-permutation reproducibility (seed 20250101 + group)
+            n1 = round(Int, n_target * props[1])
+            hi1 = Float64(maximum(edges[1, :]))
+            asc = sort(Kora._quantile_lognormal_bounded(sd[1][1], sd[1][2], hi1, Int64(n1), 1))
+            @test grp_pop(reef_a, 1) == asc[randperm(Xoshiro(20250101 + 1), n1)]
+
+            # Initial cover is identical across rng seeds, and close to the random
+            # sampler's expectation (the mean over many random draws).
+            cover(reef) = sum(Kora.cover_cm_to_m2.(vcat((grp_pop(reef, g) for g in 1:5)...)))
+            @test cover(reef_a) == cover(reef_b)
+            rand_covers = map(1:20) do s
+                r = new_reef1()
+                Kora.initialize_coral_population!(r, 1, n_target; rng=Xoshiro(s))
+                cover(r)
+            end
+            @test isapprox(cover(reef_a), mean(rand_covers); rtol=0.1)
+
+            # The run rng is not consumed when deterministic
+            rng_c = Xoshiro(5)
+            state_before = copy(rng_c)
+            Kora.initialize_coral_population!(
+                new_reef1(), 1, n_target; deterministic=true, rng=rng_c
+            )
+            @test rng_c == state_before
+
+            # All-locations method and set_population! forward the keyword
+            reef_all = Kora.initialize_reef(; n_timesteps=5, n_locs=2, density=10, area=100.0)
+            Kora.initialize_coral_population!(reef_all; deterministic=true, rng=Xoshiro(1))
+            reef_all2 = Kora.initialize_reef(; n_timesteps=5, n_locs=2, density=10, area=100.0)
+            Kora.initialize_coral_population!(reef_all2; deterministic=true, rng=Xoshiro(2))
+            for loc in 1:2, grp in 1:5
+                @test reef_all.wild_population[1, loc, grp] ==
+                    reef_all2.wild_population[1, loc, grp]
+            end
+
+            p6 = Float64[3.0; fill(0.2, 5)]
+            sp1 = new_reef1(); Kora.set_population!(sp1, p6; deterministic=true, rng=Xoshiro(1))
+            sp2 = new_reef1(); Kora.set_population!(sp2, p6; deterministic=true, rng=Xoshiro(2))
+            sp3 = new_reef1(); Kora.set_population!(sp3, p6; rng=Xoshiro(1))
+            sp4 = new_reef1(); Kora.set_population!(sp4, p6; rng=Xoshiro(2))
+            @test all(grp_pop(sp1, g) == grp_pop(sp2, g) for g in 1:5)
+            @test any(grp_pop(sp3, g) != grp_pop(sp4, g) for g in 1:5)
+
+            # run_ensemble! forwards deterministic_init (the keyword reaches set_population!)
+            dhw = Kora.generate_example_dhw(5, 1; rng=Xoshiro(3))
+            pe = Matrix{Float64}(undef, 6, 2)
+            pe[1, :] .= 3.0
+            pe[2:6, :] .= 0.2
+            re_det = Kora.run_ensemble!(new_reef1(), dhw, pe; deterministic_init=true, rng=Xoshiro(1))
+            re_det2 = Kora.run_ensemble!(new_reef1(), dhw, pe; deterministic_init=true, rng=Xoshiro(1))
+            re_rand = Kora.run_ensemble!(new_reef1(), dhw, pe; rng=Xoshiro(1))
+            re_off = Kora.run_ensemble!(new_reef1(), dhw, pe; deterministic_init=false, rng=Xoshiro(1))
+            @test re_det.cover == re_det2.cover
+            @test re_det.cover != re_rand.cover
+            @test re_off.cover == re_rand.cover
+        end
+    end
+
     @testset "Environment Generation" begin
         rng = Xoshiro(123)
         n_years = 20

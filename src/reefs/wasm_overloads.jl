@@ -120,15 +120,31 @@ end
 function initialize_coral_population!(
     reef_state::ReefState, loc::Int64, target_pop_size::Int64, rng::AbstractRNG
 )::Nothing
+    return initialize_coral_population!(reef_state, loc, target_pop_size, rng, false)
+end
+
+# 5-positional form: `deterministic=true` sets each group's colony diameters to fixed
+# quantiles of the same truncated log-normal (see the keyword method in ReefState.jl)
+# and does not consume `rng`. Positional so that WasmTarget never sees kwarg dispatch.
+function initialize_coral_population!(
+    reef_state::ReefState,
+    loc::Int64,
+    target_pop_size::Int64,
+    rng::AbstractRNG,
+    deterministic::Bool
+)::Nothing
     group_props = Float32[0.1f0, 0.2f0, 0.25f0, 0.2f0, 0.25f0]
     edges = bin_edges()
     size_dist_all = size_distribution()
     for grp in 1:n_groups(reef_state)
         n_samples = round(Int, target_pop_size * group_props[grp])
         mu_g, sigma_g = size_dist_all[grp]
-        initial_population = _sample_lognormal_bounded(
-            mu_g, sigma_g, 0.0, Float64(maximum(edges[grp, :])), n_samples, rng
-        )
+        hi = Float64(maximum(edges[grp, :]))
+        initial_population = if deterministic
+            _quantile_lognormal_bounded(mu_g, sigma_g, hi, Int64(n_samples), grp)
+        else
+            _sample_lognormal_bounded(mu_g, sigma_g, 0.0, hi, n_samples, rng)
+        end
         update_wild_sample!(reef_state, 1, loc, grp, initial_population)
     end
     n_locs2 = size(reef_state.wild_dhw_tolerances, 2)
