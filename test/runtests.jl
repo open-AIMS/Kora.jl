@@ -1767,3 +1767,147 @@ end
         @test all(.!ismissing.(growth[!, Symbol("days_t1.t2")]))
     end
 end
+
+@testset "Functional groups from dataset column" begin
+    # Rows per (taxa, cluster, reef). `functional_group` is set per row, as the
+    # collator does, so the same taxon can appear in more than one group.
+    function group_frame()
+        return DataFrame(
+            taxa=["acro_a", "acro_a", "acro_a", "acro_a", "poc", "poc", "poc"],
+            cluster=["offshore_north", "offshore_north", "offshore_north", "offshore_south",
+                "offshore_north", "offshore_north", "offshore_north"],
+            reef=["r1", "r1", "r2", "r1", "r1", "r2", "r1"],
+            functional_group=Union{Missing,String}[
+                "acro_table", "acro_corym", "acro_table", "acro_table",
+                "large_massive", missing, "not_a_group"
+            ],
+            id=1:7
+        )
+    end
+    gdf(df, cols=[:taxa, :cluster]) = groupby(df, cols)
+
+    @testset "group is read from the column, not a map" begin
+        res = Kora.collate_functional_groups("acro_table", gdf(group_frame()), "offshore_north")
+        @test sort(res.id) == [1, 3]
+        res = Kora.collate_functional_groups("acro_corym", gdf(group_frame()), "offshore_north")
+        @test res.id == [2]
+    end
+
+    @testset "dual-entry style record lands in exactly one group" begin
+        g = gdf(group_frame())
+        hits = [
+            nrow(Kora.collate_functional_groups(t, g, "offshore_north"))
+            for t in ("acro_table", "acro_corym")
+        ]
+        @test hits == [2, 1]
+        ids = reduce(
+            vcat, [Kora.collate_functional_groups(t, g, "offshore_north").id
+                   for t in ("acro_table", "acro_corym")]
+        )
+        @test allunique(ids)
+    end
+
+    @testset "missing and out-of-target values are dropped" begin
+        g = gdf(group_frame())
+        all_ids = reduce(
+            vcat,
+            [Kora.collate_functional_groups(t, g, "offshore_north").id
+             for t in ("acro_table", "acro_corym", "large_massive")]
+        )
+        @test sort(all_ids) == [1, 2, 3, 5]  # ids 6 (missing) and 7 (unknown) absent
+        @test_logs (:info, r"missing") (:info, r"other than") match_mode = :any Kora.collate_functional_groups(
+            "large_massive", g, "offshore_north"
+        )
+    end
+
+    @testset "cluster and reef filtering are retained" begin
+        res = Kora.collate_functional_groups("acro_table", gdf(group_frame()), "offshore_south")
+        @test res.id == [4]
+        g3 = gdf(group_frame(), [:taxa, :cluster, :reef])
+        res = Kora.collate_functional_groups("acro_table", g3, "offshore_north"; reef_name="r2")
+        @test res.id == [3]
+        @test_throws ArgumentError Kora.collate_functional_groups(
+            "acro_corym", g3, "offshore_north"; reef_name="r2"
+        )
+    end
+
+    @testset "error when no rows for target" begin
+        @test_throws ArgumentError Kora.collate_functional_groups(
+            "small_massive", gdf(group_frame()), "offshore_north"
+        )
+    end
+
+    @testset "error when the column is absent" begin
+        df = select(group_frame(), Not(:functional_group))
+        err = try
+            Kora.collate_functional_groups("acro_table", gdf(df), "offshore_north")
+            nothing
+        catch e
+            e
+        end
+        @test err isa ArgumentError
+        @test occursin("functional_group", err.msg)
+        @test occursin("collator", err.msg)
+    end
+
+    @testset "custom group column" begin
+        df = rename(group_frame(), :functional_group => :grp)
+        res = Kora.collate_functional_groups(
+            "acro_table", gdf(df), "offshore_north"; group_col=:grp
+        )
+        @test sort(res.id) == [1, 3]
+    end
+
+    @testset "deprecated Cscape_group alias equals target" begin
+        res = Kora.collate_functional_groups("acro_table", gdf(group_frame()), "offshore_north")
+        @test all(res.Cscape_group .== "acro_table")
+        @test res.Cscape_group == res.functional_group
+    end
+
+    @testset "old signature with a species map still works" begin
+        map_df = DataFrame(Code=["acro_a", "poc"], Cscape_group=["acro_table and acro_corym", "large_massive"])
+        g = gdf(group_frame())
+        res = @test_logs (:warn, r"deprecated") match_mode = :any Kora.collate_functional_groups(
+            "acro_table", map_df, g, "offshore_north"
+        )
+        # The map is ignored: the column decides
+        @test sort(res.id) == [1, 3]
+    end
+
+    @testset "organize_functional_groups, new and old signatures" begin
+        n = 40
+        rng = Xoshiro(1)
+        df = DataFrame(
+            taxa=fill("acro_a", n),
+            cluster=fill("offshore_north", n),
+            reef=fill("r1", n),
+            site_code=repeat(["s1", "s2", "s3", "s4"], n ÷ 4),
+            logdiam=randn(rng, n),
+            surv=rand(rng, [0, 1], n),
+            functional_group=repeat(["acro_table", "acro_corym"], n ÷ 2)
+        )
+        df[!, Symbol("days_t1.t2")] .= 365.0
+        targets = ["acro_table", "acro_corym"]
+        new = Kora.organize_functional_groups(targets, gdf(df), "offshore_north"; n_bins=2, rng=Xoshiro(2))
+        @test collect(keys(new)) == targets
+        @test all(nrow(new[t]) == n ÷ 2 for t in targets)
+        @test all(new["acro_table"].functional_group .== "acro_table")
+
+        map_df = DataFrame(Code=["acro_a"], Cscape_group=["acro_table"])
+        old = Kora.organize_functional_groups(
+            targets, map_df, gdf(df), "offshore_north"; n_bins=2, rng=Xoshiro(2)
+        )
+        @test all(nrow(old[t]) == n ÷ 2 for t in targets)
+    end
+
+    @testset "process_* accept the old positional map argument" begin
+        for fn in (:process_growth_models, :process_survival_models, :process_ecorrap_models)
+            ms = methods(getfield(Kora, fn))
+            arities = Set(
+                length(Base.unwrap_unionall(m.sig).parameters) - 1 for m in ms
+            )
+            # (data file) and (data file, deprecated map file) both exist
+            @test 1 in arities && 2 in arities
+        end
+    end
+end

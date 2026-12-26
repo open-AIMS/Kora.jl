@@ -20,8 +20,7 @@ end
 
 """
     process_growth_models(
-        ecorrap_data_file::String,
-        functional_group_file::String;
+        ecorrap_data_file::String;
         region::String = "offshore_central",
         degree::Int = 2,
         save_model::Bool = true,
@@ -33,9 +32,13 @@ end
 
 Process EcoRRAP data to create growth models for coral functional groups.
 
+Each record's functional group is read from the dataset's `functional_group` column
+(one of `Kora.TARGET_GROUPS`), as written by the EcoRRAP data collator. The species-to-group
+map is the collator's responsibility; a second positional `functional_group_file`
+argument is still accepted for backward compatibility but is deprecated and ignored.
+
 # Arguments
 - `ecorrap_data_file::String`: Path to the EcoRRAP CSV data file
-- `functional_group_file::String`: Path to the functional group mapping CSV file
 - `region::String`: Region to process (default: "offshore_central")
 - `degree::Int`: Polynomial degree for growth models (default: 2)
 - `plot_validation::Bool=true`: Whether to plot model performance (default: `true`)
@@ -51,8 +54,7 @@ Process EcoRRAP data to create growth models for coral functional groups.
 # Example
 ```julia
 results = process_growth_models(
-    "ecorrap_unified.parquet",
-    "ecorrap_to_groups.csv";
+    "ecorrap_unified.parquet";
     region="offshore_central"
 )
 
@@ -60,8 +62,7 @@ growth_models = results.growth_fits
 ```
 """
 function process_growth_models(
-    ecorrap_data_file::String,
-    functional_group_file::String;
+    ecorrap_data_file::String;
     region::String="offshore_central",
     reef::Union{String,Nothing}=nothing,
     degree::Int64=2,
@@ -104,15 +105,10 @@ function process_growth_models(
         groupby(ecorrap_growth, [:taxa, :cluster, :reef])
     end
 
-    # Load functional group mapping
-    @info "Loading functional group mapping from: $functional_group_file"
-    functional_group_map = CSV.read(functional_group_file, DataFrame; missingstring="NA")
-    functional_group_map.Code .= String.(functional_group_map.Code)
-
     # Organize functional groups
     @info "Organizing functional groups for region: $region"
     growth_groupings = organize_functional_groups(
-        target_groups, functional_group_map, growth_gdf, region; reef, n_bins
+        target_groups, growth_gdf, region; reef, n_bins
     )
 
     # Fit models
@@ -144,8 +140,7 @@ end
 
 """
     process_survival_models(
-        ecorrap_data_file::String,
-        functional_group_file::String;
+        ecorrap_data_file::String;
         region::String="offshore_central",
         degree::Int64=2,
         save_model::Bool=true,
@@ -158,9 +153,13 @@ end
 
 Process EcoRRAP data to create survival models for coral functional groups.
 
+Each record's functional group is read from the dataset's `functional_group` column
+(one of `Kora.TARGET_GROUPS`), as written by the EcoRRAP data collator. The species-to-group
+map is the collator's responsibility; a second positional `functional_group_file`
+argument is still accepted for backward compatibility but is deprecated and ignored.
+
 # Arguments
 - `ecorrap_data_file::String`: Path to the EcoRRAP CSV data file
-- `functional_group_file::String`: Path to the functional group mapping CSV file
 - `region::String`: Region to process (default: "offshore_central")
 - `degree::Int`: Polynomial degree for survival models (default: 2)
 - `save_model::Bool`: Whether to serialize model to disk (default: true)
@@ -176,8 +175,7 @@ Process EcoRRAP data to create survival models for coral functional groups.
 # Example
 ```julia
 results = process_survival_models(
-    "ecorrap_unified.parquet",
-    "ecorrap_to_groups.csv";
+    "ecorrap_unified.parquet";
     region = "offshore_central",
     plot_validation = true
 )
@@ -186,8 +184,7 @@ survival_models = results.survival_fits
 ```
 """
 function process_survival_models(
-    ecorrap_data_file::String,
-    functional_group_file::String;
+    ecorrap_data_file::String;
     region::String="offshore_central",
     reef::Union{String,Nothing}=nothing,
     degree::Int=2,
@@ -224,17 +221,10 @@ function process_survival_models(
         survival_gdf = groupby(ecorrap_survival, [:taxa, :cluster, :reef])
     end
 
-    # Load functional group mapping
-    @info "Loading functional group mapping from: $functional_group_file"
-    functional_group_map = CSV.read(
-        functional_group_file, DataFrame; missingstring="NA"
-    )
-    functional_group_map.Code .= String.(functional_group_map.Code)
-
     # Organize functional groups
     @info "Organizing functional groups for region: $region"
     surv_groupings = organize_functional_groups(
-        target_groups, functional_group_map, survival_gdf, region; reef, n_bins
+        target_groups, survival_gdf, region; reef, n_bins
     )
 
     # Fit models
@@ -270,8 +260,7 @@ end
 
 """
     process_ecorrap_models(
-        ecorrap_data_file::String,
-        functional_group_file::String;
+        ecorrap_data_file::String;
         region::String="offshore_central",
         reef=nothing,
         growth_degree::Int=2,
@@ -287,9 +276,13 @@ end
 Process EcoRRAP data to create both growth and survival models for coral functional groups.
 This function combines the individual model creation functions for convenience.
 
+Each record's functional group is read from the dataset's `functional_group` column
+(one of `Kora.TARGET_GROUPS`), as written by the EcoRRAP data collator. The species-to-group
+map is the collator's responsibility; a second positional `functional_group_file`
+argument is still accepted for backward compatibility but is deprecated and ignored.
+
 # Arguments
 - `ecorrap_data_file::String`: Path to the EcoRRAP CSV data file
-- `functional_group_file::String`: Path to the functional group mapping CSV file
 - `region::String`: Region to process (default: "offshore_central")
 - `reef`: Reef to process
 - `growth_degree::Int`: Polynomial degree for growth models (default: 2)
@@ -307,8 +300,7 @@ This function combines the individual model creation functions for convenience.
 # Example
 ```julia
 results = process_ecorrap_models(
-    "ecorrap_unified.parquet",
-    "ecorrap_to_groups.csv";
+    "ecorrap_unified.parquet";
     region = "offshore_central",
     plot_validation = true
 )
@@ -319,8 +311,7 @@ survival_models = results.survival_fits
 ```
 """
 function process_ecorrap_models(
-    ecorrap_data_file::String,
-    functional_group_file::String;
+    ecorrap_data_file::String;
     region::String="offshore_central",
     reef=nothing,
     growth_degree::Int=2,
@@ -340,8 +331,7 @@ function process_ecorrap_models(
 
     # Process growth models
     growth_results = process_growth_models(
-        ecorrap_data_file,
-        functional_group_file;
+        ecorrap_data_file;
         region=region,
         reef=reef,
         degree=growth_degree,
@@ -356,7 +346,7 @@ function process_ecorrap_models(
 
     # Process survival models
     survival_results = process_survival_models(
-        ecorrap_data_file, functional_group_file;
+        ecorrap_data_file;
         region=region,
         reef=reef,
         degree=survival_degree,
@@ -428,4 +418,18 @@ function _save_models(
     _save_survival_model(surv_fits, output_dir; region=region)
 
     return nothing
+end
+
+# Deprecated methods retaining the previous positional `functional_group_file` argument.
+# Functional groups are now read from the dataset's `functional_group` column, so the
+# species map is ignored.
+for fn in (:process_growth_models, :process_survival_models, :process_ecorrap_models)
+    @eval function $fn(
+        ecorrap_data_file::String, functional_group_file::String; kwargs...
+    )
+        @warn "The `functional_group_file` argument of `$($(QuoteNode(fn)))` is " *
+            "deprecated and ignored: functional groups are read from the dataset's " *
+            "`functional_group` column." maxlog = 1
+        return $fn(ecorrap_data_file; kwargs...)
+    end
 end
