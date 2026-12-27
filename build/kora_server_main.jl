@@ -18,7 +18,8 @@
 # thin juliac entry point only.
 
 using Kora
-using Oxygen  # loads OxygenExt, giving Kora.start_server a method
+using Oxygen
+using NCDatasets  # with Oxygen, loads OxygenExt, giving Kora.start_server a method
 
 function main(ARGS::Vector{String})::Cint
     Kora.start_server()

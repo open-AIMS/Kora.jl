@@ -82,7 +82,7 @@ case "$MODE" in
         echo "Mode: native (trimmed, no Julia runtime required on target with reduced compatibility)"
         BUILD_LOG="$OUTPUT_DIR/build.log"
         echo "Build log: $BUILD_LOG"
-        time juliac --verbose --project="$PROJECT_ROOT" --output-lib "$OUTPUT_DIR/kora_bridge" \
+        time juliac --project="$PROJECT_ROOT" --output-lib "$OUTPUT_DIR/kora_bridge" \
             --bundle "$OUTPUT_DIR" --trim=safe --compile-ccallable --experimental "$ENTRY_FILE" \
             2>&1 | tee "$BUILD_LOG"
         ;;
@@ -91,7 +91,7 @@ case "$MODE" in
         echo "Mode: bundled (libjulia, stdlibs, and artifacts bundled via --bundle)"
         BUILD_LOG="$OUTPUT_DIR/build.log"
         echo "Build log: $BUILD_LOG"
-        time juliac --verbose --project="$PROJECT_ROOT" --output-lib "$OUTPUT_DIR/kora_bridge" \
+        time juliac --project="$PROJECT_ROOT" --output-lib "$OUTPUT_DIR/kora_bridge" \
             --bundle "$OUTPUT_DIR" --compile-ccallable --experimental "$ENTRY_FILE" \
             2>&1 | tee "$BUILD_LOG"
         ;;
@@ -108,7 +108,7 @@ case "$MODE" in
         echo "Build log: $BUILD_LOG"
         _GCC_WRAPPER="$(_make_lm_wrapper)"
         export JULIA_CC="$_GCC_WRAPPER"
-        time juliac --verbose --project="$PROJECT_ROOT" --output-exe kora-worker \
+        time juliac --project="$PROJECT_ROOT" --output-exe kora-worker \
             --bundle "$OUTPUT_DIR" --trim=safe --experimental "$WORKER_ENTRY_FILE" \
             2>&1 | tee "$BUILD_LOG"
         rm -f "$_GCC_WRAPPER"
@@ -121,7 +121,7 @@ case "$MODE" in
         julia --project="$SERVER_PROJECT_DIR" -e 'using Pkg; Pkg.instantiate()'
         _GCC_WRAPPER="$(_make_lm_wrapper)"
         export JULIA_CC="$_GCC_WRAPPER"
-        time juliac --verbose --project="$SERVER_PROJECT_DIR" --output-exe kora-server \
+        time juliac --project="$SERVER_PROJECT_DIR" --output-exe kora-server \
             --bundle "$OUTPUT_DIR" --experimental "$SERVER_ENTRY_FILE" \
             2>&1 | tee "$BUILD_LOG"
         rm -f "$_GCC_WRAPPER"
