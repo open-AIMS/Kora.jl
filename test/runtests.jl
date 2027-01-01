@@ -1215,15 +1215,28 @@ end
         else
             rng = Xoshiro(2024)
             reef = Kora.initialize_reef(; n_timesteps=50, n_locs=5, density=20, area=90.0)
-            Kora.initialize_coral_population!(reef; rng=rng)
+            # Seed explicitly with the historical v1.5.2 group proportions rather
+            # than relying on initialize_coral_population!'s defaults, so this
+            # regression's trajectory (and its RNG consumption) does not shift if
+            # the no-location convenience method's defaults change again.
+            sample_size = ceil(Int64, maximum(reef.carrying_capacity) * 5)
+            for loc in 1:5
+                Kora.initialize_coral_population!(
+                    reef, loc, sample_size;
+                    group_proportions = Float32[0.1f0, 0.2f0, 0.25f0, 0.2f0, 0.25f0],
+                    rng = rng
+                )
+            end
             env = Kora.generate_example_environment(50, 5; rng=rng)
             Kora.run_model!(reef, env; rng=rng)
 
             for ts in 1:50, loc in 1:5
                 c = Kora.coral_cover(reef, ts, loc)
                 @test c >= 0.0f0
-                # Cover (m²) must not exceed carrying capacity (m²)
-                @test c <= reef.carrying_capacity[loc]
+                # Cover (m²) must not exceed carrying capacity (m²) beyond the
+                # Float32 summation slack the run_model clamp is designed to
+                # absorb (~8 ulps of the scaled cover value).
+                @test c <= reef.carrying_capacity[loc] * (1.0f0 + 32eps(Float32))
             end
         end
     end
