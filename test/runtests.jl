@@ -270,6 +270,72 @@ end
     end
 end
 
+@testset "Incremental stepping (step!)" begin
+    @testset "step-incremental run matches run_model! bit-for-bit" begin
+        if isnothing(Kora.growth_models) || isnothing(Kora.survival_models)
+            @warn "Skipping step! tests: pre-fitted models not available"
+        else
+            n_ts, n_locs = 6, 2
+            dhw = Kora.generate_example_dhw(n_ts, n_locs; rng=Xoshiro(11))
+
+            # Schedule deployments (times are colony counts per step) so the
+            # deployed-cohort blending and tolerance paths are exercised.
+            schedule!() = begin
+                reef = Kora.initialize_reef(; n_timesteps=n_ts, n_locs=n_locs, density=10, area=100.0)
+                Kora.initialize_coral_population!(reef, rng=Xoshiro(7))
+                for ts in 2:3
+                    reef.deployment_times[ts, 1, 1] = 30
+                end
+                reef.deployment_times[4, 2, 3] = 20
+                reef
+            end
+
+            # --- no deployments ---
+            reef_ref = schedule!()
+            Kora.run_model!(reef_ref, dhw; rng=Xoshiro(99))
+
+            reef_step = schedule!()
+            state = Kora.init_step_state!(reef_step; rng=Xoshiro(99))
+            # A continuing rng across step! calls (the game's per-turn usage):
+            # pass the same generator each turn, never a fresh one, or the
+            # RNG stream restarts and results diverge from run_model!.
+            rng_step = Xoshiro(99)
+            @test state.next_ts == 1
+            for ts in 1:n_ts
+                @test Kora.step!(state, dhw; rng=rng_step) == ts
+            end
+            @test state.next_ts == n_ts + 1
+
+            @test reef_step.wild_population == reef_ref.wild_population
+            @test reef_step.deployed_population == reef_ref.deployed_population
+            @test reef_step.wild_dhw_tolerances == reef_ref.wild_dhw_tolerances
+            @test reef_step.deployed_dhw_tolerances == reef_ref.deployed_dhw_tolerances
+
+            # --- with deployments, deploy_dhw_tol > 0 ---
+            reef_ref2 = schedule!()
+            Kora.run_model!(reef_ref2, dhw; deploy_dhw_tol=0.25f0, rng=Xoshiro(101))
+
+            reef_step2 = schedule!()
+            state2 = Kora.init_step_state!(reef_step2; deploy_dhw_tol=0.25f0, rng=Xoshiro(101))
+            rng_step2 = Xoshiro(101)
+            for ts in 1:n_ts
+                Kora.step!(state2, dhw; rng=rng_step2)
+            end
+
+            @test reef_step2.wild_population == reef_ref2.wild_population
+            @test reef_step2.deployed_population == reef_ref2.deployed_population
+            @test reef_step2.wild_dhw_tolerances == reef_ref2.wild_dhw_tolerances
+            @test reef_step2.deployed_dhw_tolerances == reef_ref2.deployed_dhw_tolerances
+
+            # --- convenience method: positional step!(reef, dhw, rng) does one
+            # timestep from a prepared reef and returns ts 1 ---
+            reef_conv = schedule!()
+            @test Kora.step!(reef_conv, dhw, Xoshiro(99)) == 1
+            @test reef_conv.wild_population[1, :, :] == reef_step.wild_population[1, :, :]
+        end
+    end
+end
+
 @testset "Recruitment" begin
     @testset "larval_production" begin
         # Larger corals produce more larvae

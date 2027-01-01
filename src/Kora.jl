@@ -94,7 +94,10 @@ export
     set_population!,
     run_model,
     run_model!,
-    run_ensemble!
+    run_ensemble!,
+    StepState,
+    init_step_state!,
+    step!
 
 export
     load_models,
