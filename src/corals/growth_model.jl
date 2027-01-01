@@ -5,15 +5,16 @@ using Polynomials: Polynomial
 const _euler_f32b = Float32(ℯ)
 
 """
-    growth_inflection_point()::Vector{Float32}
+    growth_inflection_point(n_groups::Int=5)::Vector{Float32}
 
 Value indicates when to begin adjusting growth rates as cover approaches the maximum
-available hard substrate.
+available hard substrate. One value per functional group; the value is currently
+uniform across groups, so `n_groups` only determines the result's length.
 
 See: `space_constraint()`
 """
-function growth_inflection_point()::Vector{Float32}
-    return Float32[0.96f0, 0.96f0, 0.96f0, 0.96f0, 0.96f0, 0.96f0]
+function growth_inflection_point(n_groups::Int=5)::Vector{Float32}
+    return fill(0.96f0, n_groups)
 end
 
 """

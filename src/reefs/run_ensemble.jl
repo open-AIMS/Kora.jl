@@ -20,7 +20,7 @@ function _collect_member!(
     n_locs::Int,
     n_grps::Int
 )
-    mature_sizes = mature_size_thresholds()
+    mature_sizes = mature_size_thresholds(n_grps)
     @inbounds for ts in 1:n_ts
         @inbounds for loc in 1:n_locs
             loc_cover = 0.0f0
@@ -56,12 +56,13 @@ end
 Run an ensemble of simulations, one per column of `ensemble_params`, reusing
 `reef_state` across members (reset between each run via `set_population!`).
 
-When `ensemble_params` has exactly `6 + 5 * 7 = 41` rows, rows 7:41 are the
-Part 5 v2 per-(group, size-class) composition weights that `set_population!`
-already dispatched on; `run_model!` runs with default recruitment, same as
-the plain 6-row case. Otherwise, when `ensemble_params` has more than 16
-rows, rows 17 through `16 + n_groups(reef_state)` are interpreted as
-per-group location scalers passed to `assign_scalers!`, and the final two
+Let `N = n_groups(reef_state)`. When `ensemble_params` has exactly `6 + 7N`
+rows (41 for the bundled five), rows `7:(6 + 7N)` are the Part 5 v2
+per-(group, size-class) composition weights that `set_population!` already
+dispatched on; `run_model!` runs with default recruitment, same as the plain
+per-group case. Otherwise, when `ensemble_params` has more than `6 + 2N` rows
+(16 for the bundled five), rows `7 + 2N` through `6 + 2N + N` are interpreted
+as per-group location scalers passed to `assign_scalers!`, and the final two
 rows as `recruits` and `self_seed` parameters forwarded to `run_model!`.
 
 `env_conditions` must be a 3D `DimArray` with axes
@@ -73,8 +74,8 @@ rows as `recruits` and `self_seed` parameters forwarded to `run_model!`.
   each member run; contents after the call reflect only the last ensemble member.
 - `env_conditions` : Environmental forcing data (DimArray) shared across all members.
 - `ensemble_params` : Parameter matrix of shape `(n_params, n_members)`. Each
-  column defines one ensemble member. Rows 1-16 are population parameters
-  consumed by `set_population!`.
+  column defines one ensemble member. The population rows are consumed by
+  `set_population!` (see above for the per-`n_groups` row layout).
 - `deterministic_init` : If `true`, each member's initial colony diameters are set to
   fixed quantiles of the group log-normal size distributions instead of random draws
   (forwarded to `set_population!` as `deterministic=true`; default `false`).
@@ -102,10 +103,8 @@ function run_ensemble!(
     env_conditions::DimArray,
     ensemble_params::Matrix{Float64};
     deploy_dhw_tol::Float32=0.0f0,
-    init_dhw_tol_mean::Vector{Float32}=Float32[
-        3.751612251f0, 4.081622683f0, 4.487465256f0, 6.165751937f0, 7.153507902f0
-    ],
-    init_dhw_tol_std::Vector{Float32}=founder_dhw_tolerance_std(),
+    init_dhw_tol_mean=nothing,
+    init_dhw_tol_std=nothing,
     h²::Float32=0.3f0,
     deterministic_init::Bool=false,
     rng::AbstractRNG=Random.GLOBAL_RNG
@@ -128,10 +127,8 @@ function run_ensemble!(
     dhw::Matrix{Float32},
     ensemble_params::Matrix{Float64};
     deploy_dhw_tol::Float32=0.0f0,
-    init_dhw_tol_mean::Vector{Float32}=Float32[
-        3.751612251f0, 4.081622683f0, 4.487465256f0, 6.165751937f0, 7.153507902f0
-    ],
-    init_dhw_tol_std::Vector{Float32}=founder_dhw_tolerance_std(),
+    init_dhw_tol_mean=nothing,
+    init_dhw_tol_std=nothing,
     h²::Float32=0.3f0,
     deterministic_init::Bool=false,
     rng::AbstractRNG=Random.GLOBAL_RNG
@@ -141,44 +138,71 @@ function run_ensemble!(
     n_locs = n_locations(reef_state)
     n_grps = n_groups(reef_state)
 
+    # Resolve tolerance defaults from the reef's group count (bundled five keep
+    # their fitted values; other counts get prefix-or-pad defaults).
+    # Element-at-a-time loop (no runtime splatting), trim-safe for WasmTarget.
+    #
+    # The resolved vectors are ascribed to a concrete Vector{Float32} BEFORE the
+    # per-member kwcalls below. Without the ascription the locals stay union-typed
+    # (Union{Vector{Float32},Nothing} or, when the caller passes a Float64 vector,
+    # Union{Vector{Float32},Vector{Float64}}), and WasmTarget leaves a Core.kwcall
+    # carrying union-typed fields unresolved -- the "type incompatibility when
+    # transforming from/to JS" failure seen on the wasm worker path. The same
+    # concrete-before-kwcall discipline is applied in set_population! (interface.jl).
+    _tol_mean = if init_dhw_tol_mean === nothing
+        _v = Vector{Float32}(undef, n_grps)
+        for g in 1:n_grps
+            _v[g] = g <= length(Kora._bundled_init_dhw_tol_mean) ?
+                Kora._bundled_init_dhw_tol_mean[g] : Kora._bundled_init_dhw_tol_mean[end]
+        end
+        _v
+    else
+        Vector{Float32}(init_dhw_tol_mean)
+    end
+    _tol_std = if init_dhw_tol_std === nothing
+        founder_dhw_tolerance_std(n_grps)
+    else
+        Vector{Float32}(init_dhw_tol_std)
+    end
+
     ec, egc, ejc, ewdt = _alloc_ensemble_results(n_ts, n_locs, n_grps, n_ensemble)
 
     for i in 1:n_ensemble
         params = ensemble_params[:, i]
         set_population!(
             reef_state, params;
-            init_dhw_tol_mean=init_dhw_tol_mean, init_dhw_tol_std=init_dhw_tol_std,
+            init_dhw_tol_mean=_tol_mean, init_dhw_tol_std=_tol_std,
             deterministic=deterministic_init, rng=rng
         )
-        if length(params) == 6 + 5 * 7
+        if length(params) == 6 + n_grps * 7
             # Part 5 v2 size-class case: set_population! already dispatched to
             # the size-class initializer above; no scalers/recruitment rows
-            # here, so run with default recruitment like the plain 6-row case.
+            # here, so run with default recruitment like the plain per-group case.
             run_model!(
                 reef_state, dhw;
-                deploy_dhw_tol=deploy_dhw_tol, founder_dhw_tol_std=init_dhw_tol_std, h²=h², rng=rng
+                deploy_dhw_tol=deploy_dhw_tol, founder_dhw_tol_std=_tol_std, h²=h², rng=rng
             )
-        elseif length(params) > 16
-            expected = 16 + n_grps + 2
+        elseif length(params) > 6 + 2n_grps
+            expected = 6 + 2n_grps + n_grps + 2
             length(params) == expected || throw(
                 ArgumentError(
                     "ensemble_params has $(length(params)) rows; expected $expected " *
-                    "(16 population + $n_grps scalers + 2 recruitment)"
+                    "($(6 + 2n_grps) population + $n_grps scalers + 2 recruitment)"
                 )
             )
-            assign_scalers!(reef_state, params[17:(16 + n_grps)])
+            assign_scalers!(reef_state, params[(7 + 2n_grps):(6 + 2n_grps + n_grps)])
             run_model!(reef_state, dhw;
                 recruits=Float32(params[end - 1]),
                 self_seed=Float32(params[end]),
                 deploy_dhw_tol=deploy_dhw_tol,
-                founder_dhw_tol_std=init_dhw_tol_std,
+                founder_dhw_tol_std=_tol_std,
                 h²=h²,
                 rng=rng
             )
         else
             run_model!(
                 reef_state, dhw;
-                deploy_dhw_tol=deploy_dhw_tol, founder_dhw_tol_std=init_dhw_tol_std, h²=h², rng=rng
+                deploy_dhw_tol=deploy_dhw_tol, founder_dhw_tol_std=_tol_std, h²=h², rng=rng
             )
         end
         _collect_member!(ec, egc, ejc, ewdt, reef_state, i, n_ts, n_locs, n_grps)

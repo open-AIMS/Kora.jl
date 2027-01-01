@@ -518,7 +518,33 @@ function initialize_reef(;
     growth_models::AbstractCoralBehavior=Kora.growth_models,
     survival_models::AbstractCoralBehavior=Kora.survival_models
 )::ReefState
+    # The reef is sized for the model set actually passed in, which may have
+    # fewer (or more) functional groups than the bundled five. Explicit
+    # `group_names` must agree with the model count; otherwise adopt the model
+    # set's own group names.
+    n_models = length(growth_models.models)
+    length(survival_models.models) == n_models || throw(
+        ArgumentError(
+            "growth model count ($(length(growth_models.models))) differs from " *
+            "survival model count ($(length(survival_models.models)))"
+        )
+    )
     n_groups = length(group_names)
+    if n_groups == length(Kora.TARGET_GROUPS)
+        # Default group_names: adopt the model set's own names so a reduced
+        # (or extended) model set sizes the reef consistently.
+        if n_groups != n_models
+            group_names = collect(growth_models.names)
+            n_groups = n_models
+        end
+    elseif n_groups != n_models
+        throw(
+            ArgumentError(
+                "group_names has $n_groups entries but the model sets have $n_models; " *
+                "pass group_names matching the model count"
+            )
+        )
+    end
 
     location_scalers = fill(1.0f0, 2, n_locs, n_groups)
 
@@ -615,14 +641,63 @@ function reset!(reef_state::ReefState)
     return reef_state
 end
 
-function size_distribution()::NTuple{5,Tuple{Float32,Float32}}
-    return (
-        (2.2382145f0, 0.74870664f0),
-        (2.1610258f0, 0.64033926f0),
-        (1.7919482f0, 0.62202924f0),
-        (2.0454452f0, 1.4701339f0),
-        (1.9826132f0, 1.4488107f0)
-    )
+# Initial colony diameters of the five bundled functional groups, as truncated
+# log-normal parameters (μ, σ) in cm.
+const _bundled_size_distribution = (
+    (2.2382145f0, 0.74870664f0),  # Tabular Acropora
+    (2.1610258f0, 0.64033926f0),  # Corymbose Acropora
+    (1.7919482f0, 0.62202924f0),  # branching non-Acropora
+    (2.0454452f0, 1.4701339f0),   # Small massives and encrusting
+    (1.9826132f0, 1.4488107f0)    # Large massives
+)
+
+# Default (μ, σ) of the truncated log-normal initial size distribution (cm) for
+# functional groups beyond the five bundled ones: the massive-coral parameters.
+const _default_size_distribution = (1.9826132f0, 1.4488107f0)
+
+# Bundled parameters laid out as a concrete Matrix{Float32} so that
+# WasmTarget-compiled code (and all callers) can index a fully concrete
+# array type: `size_dist[grp, 1]`, `size_dist[grp, 2]`.
+const _BUNDLED_SIZE_DIST_MATRIX = let
+    m = Matrix{Float32}(undef, 5, 2)
+    for g in 1:5
+        m[g, 1], m[g, 2] = _bundled_size_distribution[g]
+    end
+    m
+end
+
+"""
+    size_distribution(n_groups=length(_bundled_size_distribution))::Matrix{Float32}
+
+Per-functional-group truncated log-normal parameters `(μ, σ)` (cm) used to seed
+initial colony diameters. Returns an `n_groups × 2` matrix whose row `g` is
+group `g`'s `(μ, σ)`.
+
+For reef systems with more functional groups than the bundled five, groups beyond
+the fifth use `_default_size_distribution`.
+
+Always returns a concrete `Matrix{Float32}` — a single concrete type that is
+trim-safe for WasmTarget, unlike runtime-length tuples.
+"""
+function size_distribution(n_groups=length(_bundled_size_distribution))
+    n_groups <= length(_bundled_size_distribution) &&
+        return _BUNDLED_SIZE_DIST_MATRIX[1:n_groups, :]
+    n_bundled = length(_bundled_size_distribution)
+    m = Matrix{Float32}(undef, n_groups, 2)
+    for g in 1:n_groups
+        μ, σ = g <= n_bundled ? _bundled_size_distribution[g] : _default_size_distribution
+        m[g, 1], m[g, 2] = μ, σ
+    end
+    return m
+end
+
+# Wrap a Vector of (μ, σ) pairs into an n_groups × 2 Matrix{Float32}.
+function _sd_matrix_from_pairs(pairs::Vector, n_groups::Int64)::Matrix{Float32}
+    m = Matrix{Float32}(undef, n_groups, 2)
+    for g in 1:n_groups
+        m[g, 1], m[g, 2] = Float32(pairs[g][1]), Float32(pairs[g][2])
+    end
+    return m
 end
 
 function _sample_lognormal_bounded(
@@ -701,7 +776,10 @@ diameter vectors (cm) into `wild_population[1, loc, grp]`.
   per-group counts are `round(target_pop_size * group_proportions[grp])`.
 - `group_proportions` : Proportion of the total population assigned to each
   functional group. Must sum to 1.0 (checked with `atol=1e-6`).
-  Default: `[0.10, 0.20, 0.25, 0.20, 0.25]` matching the five bundled groups.
+  Default: equal proportions (`1 / n_groups(reef_state)` each).
+- `size_dist` : Per-group truncated log-normal initial size parameters
+  `(μ, σ)` in cm (default: `size_distribution()`, which covers the bundled five
+  and defaults further groups to the massive-coral parameters).
 - `deterministic` : If `false` (default), diameters are random draws from the truncated
   log-normal. If `true`, colony `i` of `N` in a group is instead set to the
   `(i - 0.5) / N` quantile of the same truncated log-normal, so the initial size
@@ -724,24 +802,51 @@ function initialize_coral_population!(
     reef_state::ReefState,
     loc::Int64,
     target_pop_size::Int64;
-    group_proportions::Vector{Float32}=[0.1f0, 0.2f0, 0.25f0, 0.2f0, 0.25f0],
-    size_dist=size_distribution(),
-    init_dhw_tol_mean::Vector{Float32}=Float32[
-        3.751612251f0, 4.081622683f0, 4.487465256f0, 6.165751937f0, 7.153507902f0
-    ],
-    init_dhw_tol_std::Vector{Float32}=founder_dhw_tolerance_std(),
+    group_proportions::Union{Vector{Float32},Nothing}=nothing,
+    size_dist=nothing,
+    init_dhw_tol_mean=nothing,
+    init_dhw_tol_std=nothing,
     deterministic::Bool=false,
     rng::AbstractRNG=Random.GLOBAL_RNG
 )::Nothing
+    n_grps = n_groups(reef_state)
+    # Resolve defaults from the reef's group count: the bundled five keep their
+    # fitted values exactly; any other number of groups gets equal proportions,
+    # the massive-coral size distribution and the conservative founder spread.
+    if group_proportions === nothing
+        group_proportions = fill(1.0f0 / n_grps, n_grps)
+    end
+    # size_distribution returns a concrete Matrix{Float32} (trim-safe for
+    # WasmTarget); Vector-of-pairs overrides are wrapped into the same form.
+    size_dist = if size_dist === nothing
+        size_distribution(n_grps)
+    elseif size_dist isa Vector
+        _sd_matrix_from_pairs(size_dist, n_grps)
+    else
+        size_dist
+    end
+    # Element-at-a-time loop (no runtime splatting of a tuple into a Vector
+    # literal): the bundled means are reused for the first n_groups entries,
+    # with the conservative founder spread beyond the fifth group.
+    if init_dhw_tol_mean === nothing
+        init_dhw_tol_mean = Vector{Float32}(undef, n_grps)
+        for g in 1:n_grps
+            init_dhw_tol_mean[g] = g <= length(_bundled_init_dhw_tol_mean) ?
+                _bundled_init_dhw_tol_mean[g] : _bundled_init_dhw_tol_mean[end]
+        end
+    end
+    init_dhw_tol_std =
+        init_dhw_tol_std === nothing ? founder_dhw_tolerance_std(n_grps) : init_dhw_tol_std
+
     # Verify proportions sum to 1
     if !isapprox(sum(group_proportions), 1.0f0; atol=1e-6)
         throw(ArgumentError("Group proportions must sum to 1.0"))
     end
 
-    edges = bin_edges()
-    for grp in 1:n_groups(reef_state)
+    edges = bin_edges(n_grps)
+    for grp in 1:n_grps
         n_samples = round(Int, target_pop_size * group_proportions[grp])
-        μ_g, σ_g = size_dist[grp]
+        μ_g, σ_g = size_dist[grp, 1], size_dist[grp, 2]
         hi = Float64(maximum(edges[grp, :]))
         initial_population = if deterministic
             _quantile_lognormal_bounded(μ_g, σ_g, hi, Int64(n_samples), grp)
@@ -760,11 +865,11 @@ function initialize_coral_population!(
     # per-timestep quantity that the simulation loop carries forward (and
     # narrows/widens) itself; pre-filling every ts would just be stale data
     # masquerading as state.
-    for loc in 1:n_locs, grp in 1:5
+    for loc in 1:n_locs, grp in 1:n_grps
         reef_state.wild_dhw_tolerances[1, loc, grp, 1] = init_dhw_tol_mean[grp]
     end
 
-    for loc in 1:n_locs, grp in 1:5
+    for loc in 1:n_locs, grp in 1:n_grps
         reef_state.wild_dhw_tolerances[1, loc, grp, 2] = init_dhw_tol_std[grp]
     end
 
@@ -796,13 +901,18 @@ uses. Used as the fallback when `initialize_coral_population!`'s
 `size_class_weight` argument sums to zero, so clearing it reproduces
 today's per-group log-normal output.
 """
-function _default_size_class_weight()::Matrix{Float32}
-    dists = size_distribution()
-    edges = bin_edges()
+# Initial DHW tolerance means for the five bundled functional groups.
+const _bundled_init_dhw_tol_mean = (
+    3.751612251f0, 4.081622683f0, 4.487465256f0, 6.165751937f0, 7.153507902f0
+)
+
+function _default_size_class_weight(n_groups=5)::Matrix{Float32}
+    dists = size_distribution(n_groups)
+    edges = bin_edges(n_groups)
     n_bins = size(edges, 2) - 1
-    w = Matrix{Float32}(undef, 5, n_bins)
-    for grp in 1:5
-        μ, σ = Float64.(dists[grp])
+    w = Matrix{Float32}(undef, n_groups, n_bins)
+    for grp in 1:n_groups
+        μ, σ = Float64(dists[grp, 1]), Float64(dists[grp, 2])
         bmax = Float64(maximum(edges[grp, :]))
         f_bmax = _lognormal_cdf(bmax, μ, σ)
         row = Vector{Float64}(undef, n_bins)
@@ -840,10 +950,10 @@ distribute colonies across specific (functional group, diameter size-class)
 cells instead of drawing each group from its full log-normal shape.
 
 # Arguments
-- `size_class_weight` : `(5, 7)` matrix of relative weights over
+- `size_class_weight` : `(n_groups, 7)` matrix of relative weights over
   (functional group, diameter bin) -- bin `b` spans
   `bin_edges()[grp, b] .. bin_edges()[grp, b + 1]` (`bin_widths()`'s 7 bins
-  per group). Need not sum to 1; normalized internally over all 35 cells.
+  per group). Need not sum to 1; normalized internally over all cells.
   A zero (or non-finite) sum falls back to `_default_size_class_weight()`.
   Colony count per cell = `round(target_pop_size * normalized_weight)`;
   diameters for that cell are drawn **uniformly** within its bin's edges --
@@ -859,24 +969,35 @@ function initialize_coral_population!(
     loc::Int64,
     target_pop_size::Int64,
     size_class_weight::Matrix{Float32};
-    init_dhw_tol_mean::Vector{Float32}=Float32[
-        3.751612251f0, 4.081622683f0, 4.487465256f0, 6.165751937f0, 7.153507902f0
-    ],
-    init_dhw_tol_std::Vector{Float32}=founder_dhw_tolerance_std(),
+    init_dhw_tol_mean=nothing,
+    init_dhw_tol_std=nothing,
     rng::AbstractRNG=Random.GLOBAL_RNG
 )::Nothing
-    edges = bin_edges()
+    n_grps = n_groups(reef_state)
+    # Same reef-derived defaults as the per-group method above (element-at-a-time
+    # loop, no runtime splatting, for WasmTarget trim-safety).
+    if init_dhw_tol_mean === nothing
+        init_dhw_tol_mean = Vector{Float32}(undef, n_grps)
+        for g in 1:n_grps
+            init_dhw_tol_mean[g] = g <= length(_bundled_init_dhw_tol_mean) ?
+                _bundled_init_dhw_tol_mean[g] : _bundled_init_dhw_tol_mean[end]
+        end
+    end
+    init_dhw_tol_std =
+        init_dhw_tol_std === nothing ? founder_dhw_tolerance_std(n_grps) : init_dhw_tol_std
+
+    edges = bin_edges(n_grps)
     n_bins = size(edges, 2) - 1
-    size(size_class_weight) == (5, n_bins) || throw(ArgumentError(
-        "size_class_weight must be 5×$n_bins (groups × diameter bins), " *
+    size(size_class_weight) == (n_grps, n_bins) || throw(ArgumentError(
+        "size_class_weight must be $n_grps×$n_bins (groups × diameter bins), " *
         "got $(size(size_class_weight))"
     ))
 
     total_w = sum(size_class_weight)
-    w = (total_w > 0 && isfinite(total_w)) ? size_class_weight : _default_size_class_weight()
+    w = (total_w > 0 && isfinite(total_w)) ? size_class_weight : _default_size_class_weight(n_grps)
     total_w = sum(w)
 
-    for grp in 1:n_groups(reef_state)
+    for grp in 1:n_grps
         diams = Float32[]
         for b in 1:n_bins
             n_cells = round(Int64, target_pop_size * (w[grp, b] / total_w))
@@ -890,10 +1011,10 @@ function initialize_coral_population!(
     # Explicit loops -- see the per-group method above for why (WasmTarget
     # BoundsError avoidance); not relevant here but kept consistent.
     n_locs = size(reef_state.wild_dhw_tolerances, 2)
-    for loc2 in 1:n_locs, grp in 1:5
+    for loc2 in 1:n_locs, grp in 1:n_grps
         reef_state.wild_dhw_tolerances[1, loc2, grp, 1] = init_dhw_tol_mean[grp]
     end
-    for loc2 in 1:n_locs, grp in 1:5
+    for loc2 in 1:n_locs, grp in 1:n_grps
         reef_state.wild_dhw_tolerances[1, loc2, grp, 2] = init_dhw_tol_std[grp]
     end
 
@@ -932,8 +1053,10 @@ within a simulation run.
 [`initialize_coral_population!`](@ref), [`run_model!`](@ref)
 """
 function deploy_corals!(reef_state, ts, loc, n, grp; rng=Random.GLOBAL_RNG)::Nothing
-    μ_g, σ_g = size_distribution()[grp]
-    edges = bin_edges()[grp, :]
+    n_grps = n_groups(reef_state)
+    sd = size_distribution(n_grps)
+    μ_g, σ_g = sd[grp, 1], sd[grp, 2]
+    edges = bin_edges(n_grps)[grp, :]
 
     deploy_sample = _sample_lognormal_bounded(
         μ_g, σ_g, 0.0, Float64(maximum(edges)), n, rng
@@ -1149,7 +1272,7 @@ Returns:
 function mature_coral_cover(reef_state::ReefState, ts::Int64)::Matrix{Float32}
     n_locs = n_locations(reef_state)
     n_grps = n_groups(reef_state)
-    thresholds = mature_size_thresholds()
+    thresholds = mature_size_thresholds(n_grps)
 
     mature_cover = zeros(Float32, n_locs, n_grps)
     for grp in 1:n_grps, loc in 1:n_locs
@@ -1270,7 +1393,7 @@ function juvenile_cover(
     means = zeros(Float32, n_grp)
 
     if isnothing(juvenile_threshold)
-        mature_sizes = mature_size_thresholds()
+        mature_sizes = mature_size_thresholds(n_grp)
     else
         if !(juvenile_threshold isa Vector)
             mature_sizes = fill(juvenile_threshold, n_grp)
@@ -1304,7 +1427,7 @@ function juvenile_cover_timeseries(
     means = zeros(Float32, n_ts, n_grp)
 
     if isnothing(juvenile_threshold)
-        mature_sizes = mature_size_thresholds()
+        mature_sizes = mature_size_thresholds(n_grp)
     else
         if !(juvenile_threshold isa Vector)
             mature_sizes = fill(juvenile_threshold, n_grp)

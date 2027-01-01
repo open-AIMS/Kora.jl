@@ -166,7 +166,7 @@ function update_coral_tolerances!(
     grp::Int64,
     n_recruits::Int64;
     h²::Float32=0.3f0,
-    founder_dhw_tol_std::Vector{Float32}=founder_dhw_tolerance_std(),
+    founder_dhw_tol_std::Vector{Float32}=founder_dhw_tolerance_std(n_groups(reef_state)),
     has_deployments::Bool=!all(iszero, reef_state.deployed_population),
     mature_size::Float32=mature_size_threshold(grp)
 )::Nothing
@@ -241,7 +241,7 @@ function _update_coral_tolerances_wild_only!(
     grp::Int64,
     n_recruits::Int64,
     h²::Float32;
-    founder_dhw_tol_std::Vector{Float32}=founder_dhw_tolerance_std(),
+    founder_dhw_tol_std::Vector{Float32}=founder_dhw_tolerance_std(n_groups(reef_state)),
     mature_size::Float32=mature_size_threshold(grp)
 )::Nothing
     ts2 = ts - 2
