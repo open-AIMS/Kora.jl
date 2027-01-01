@@ -33,6 +33,10 @@ const _larval_a = (
 # Hall and Hughes (1996) found production roughly scales with surface area
 const _larval_b = (2.0f0, 2.0f0, 2.0f0, 2.0f0, 2.0f0)
 
+# Fecundity exponent applied to functional groups beyond the five bundled ones:
+# the smallest bundled value, the most conservative.
+const _default_larval_a = 0.15f0
+
 """
     larval_production(diam::Float32, grp::Int)::Float32
 
@@ -43,11 +47,14 @@ Uses a power law relationship: `larvae = a * diameter^b`
 where a and b are group-specific parameters.
 
 Parameters tuned to produce reasonable recruitment rates based on colony size, but are
-assumed values.
+assumed values. For functional groups beyond the bundled five, `a` defaults to
+`_default_larval_a`.
 
 The method considers whole of life cycle, so the returned values are much lower than what
 might be expected for egg production.
 """
 function larval_production(diam::Float32, grp::Int)::Float32
-    return _larval_a[grp] * diam^_larval_b[grp]
+    a = grp <= length(_larval_a) ? _larval_a[grp] : _default_larval_a
+    b = grp <= length(_larval_b) ? _larval_b[grp] : _larval_b[end]
+    return a * diam^b
 end

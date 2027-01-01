@@ -3,6 +3,7 @@ using Kora
 using DataFrames
 using Random
 using Statistics
+using Polynomials
 
 const RNG = Xoshiro(31173)
 # Kora does not load models on import, so register the bundled example models
@@ -117,6 +118,134 @@ end
         mat = Kora.mature_size_thresholds()
         @test length(mat) == length(Kora.TARGET_GROUPS)
         @test all(mat .> 0)
+    end
+end
+
+# Helper: a synthetic model collection with `n` groups, for tests that need a
+# reef whose group count differs from the bundled five. Coefficients are
+# arbitrary but keep outputs finite and in range over observed sizes.
+function _synthetic_models(n::Int)
+    names = ["g$i" for i in 1:n]
+    perf = (train=(;), test=(;))
+    growth = [
+        Kora.PolyGrowthFunction(
+            1.0f0, 0.0f0, 50.0f0, 5.0f0,
+            Polynomials.Polynomial([0.0f0, 0.5f0])
+        )
+        for _ in 1:n
+    ]
+    survival = [
+        Kora.PolySurvivalFunction(
+            1.0f0, 0.0f0, 50.0f0, 1.0f0,
+            Polynomials.Polynomial([0.0f0, 0.5f0])
+        )
+        for _ in 1:n
+    ]
+    return (
+        Kora.PolyGrowthModel{Float32}(names, growth, perf),
+        Kora.PolySurvivalModel{Float32}(names, survival, perf)
+    )
+end
+
+@testset "Arbitrary Functional Group Counts" begin
+    @testset "bundled defaults unchanged for N ≤ 5" begin
+        bundled_thr = (5.0f0, 5.0f0, 5.0f0, 5.0f0, 5.0f0)
+        bundled_std = (
+            2.904433676f0, 3.159922076f0, 3.474118416f0,
+            4.773419097f0, 5.538122776f0
+        )
+        for n in (3, 4, 5)
+            @test Kora.mature_size_thresholds(n) == Float32[bundled_thr[1:n]...]
+            @test Kora.founder_dhw_tolerance_std(n) == Float32[bundled_std[1:n]...]
+        end
+        # Defaults without arguments still give the bundled five.
+        @test Kora.mature_size_thresholds() == Kora.mature_size_thresholds(5)
+        @test Kora.founder_dhw_tolerance_std() == Kora.founder_dhw_tolerance_std(5)
+        @test size(Kora.bin_edges()) == (5, 8)
+        # Prefix behaviour: bin_edges(n) for n < 5 is the first n bundled rows.
+        @test Kora.bin_edges(3) == Kora.bin_edges(5)[1:3, :]
+    end
+
+    @testset "prefix-or-pad defaults for N > 5" begin
+        n = 8
+        thr = Kora.mature_size_thresholds(n)
+        @test length(thr) == n
+        @test thr[1:5] == Kora.mature_size_thresholds(5)
+        @test all(==(Kora._default_mature_size_threshold), thr[6:end])
+
+        std = Kora.founder_dhw_tolerance_std(n)
+        @test length(std) == n
+        @test std[1:5] == Kora.founder_dhw_tolerance_std(5)
+        @test all(==(Kora._default_founder_dhw_tolerance_std), std[6:end])
+
+        edges = Kora.bin_edges(n)
+        @test size(edges) == (n, 8)
+        @test edges[1:5, :] == Kora.bin_edges(5)
+        default_edges = Float32[Kora._default_bin_edges[i] for i in 1:8]
+        for g in 6:n
+            @test edges[g, :] == default_edges
+        end
+
+        @test length(Kora.growth_inflection_point(n)) == n
+    end
+
+    @testset "three-group reef end to end" begin
+        # Synthetic three-group models; exercise the wasm-style positional
+        # constructor, where the group count follows the models rather than
+        # the bundled five.
+        gm3, sm3 = _synthetic_models(3)
+        reef3 = Kora.initialize_reef(10, 2, 100.0, 10, gm3, sm3)
+        @test Kora.n_groups(reef3) == 3
+
+        Kora.initialize_coral_population!(reef3, 1, 200, Xoshiro(7))
+        dhw3 = Kora._wasm_generate_dhw(10, 2)
+        Kora.run_model!(reef3, dhw3)
+
+        # Plain per-group case: 1 + N rows.
+        p3 = vcat([200.0], fill(1 / 3, 3))
+        Kora.set_population!(reef3, p3)
+        @test Kora.total_population(reef3, 1, 1) > 0
+
+        # Per-group scaler + recruitment case: 6 + 2N + N + 2 rows.
+        params3 = zeros(Float64, 6 + 2 * 3 + 3 + 2, 2)
+        params3[1, :] .= 200.0
+        params3[2:4, :] .= 1 / 3
+        params3[5:7, :] .= 4.5
+        params3[8:10, :] .= 4.0
+        params3[11:13, :] .= 1.0
+        params3[16, :] .= 0.06
+        params3[17, :] .= 0.3
+        res3 = Kora.run_ensemble!(reef3, dhw3, params3)
+        @test size(res3.group_cover) == (10, 2, 3, 2)
+        @test all(isfinite, res3.group_cover)
+
+        # Size-class case: 6 + 7N rows (6 = scalar + N proportions + 5 scalers).
+        p3sc = vcat([200.0], fill(1 / 3, 3), fill(1.0, 5), fill(0.15, 21))
+        Kora.set_population!(reef3, p3sc)
+        @test Kora.total_population(reef3, 1, 1) > 0
+    end
+
+    @testset "mismatched model group counts throw" begin
+        gm4, sm3 = _synthetic_models(4)[1], _synthetic_models(3)[2]
+        @test_throws ArgumentError Kora.initialize_reef(5, 1, 100.0, 10, gm4, sm3)
+    end
+
+    @testset "bundled five still pass through generalized paths" begin
+        # The keyword initialize_reef with explicit bundled models plus the
+        # 16-row ensemble params layout must behave as before.
+        reef5 = Kora.initialize_reef(; n_timesteps=5, n_locs=1, area=100.0, density=10)
+        @test Kora.n_groups(reef5) == length(Kora.TARGET_GROUPS)
+        Kora.initialize_coral_population!(reef5, 1, 200, Xoshiro(11))
+        dhw5 = Kora._wasm_generate_dhw(5, 1)
+        params5 = zeros(Float64, 16, 2)
+        params5[1, :] .= 200.0
+        params5[2:6, :] .= 0.2
+        params5[7:11, :] .= 4.5
+        params5[12:14, :] .= 1.0
+        params5[15:16, :] .= 0.06
+        res5 = Kora.run_ensemble!(reef5, dhw5, params5)
+        @test size(res5.group_cover) == (5, 1, 5, 2)
+        @test all(isfinite, res5.group_cover)
     end
 end
 
@@ -308,12 +437,14 @@ end
         else
             edges = Kora.bin_edges()
             sd = Kora.size_distribution()
-            props = Float32[0.1, 0.2, 0.25, 0.2, 0.25]
             n_target = 2000
             new_reef1() = Kora.initialize_reef(; n_timesteps=5, n_locs=1, density=10, area=100.0)
             grp_pop(reef, grp) = reef.wild_population[1, 1, grp]
 
-            # Default path is bit-identical to the plain rejection sampler with the same rng
+            # Default path is bit-identical to the plain rejection sampler with the same rng.
+            # Defaults are reef-derived: equal per-group proportions and the
+            # bundled size distribution for the five bundled groups.
+            props = fill(Float32(1 / 5), 5)
             reef_ref = new_reef1()
             Kora.initialize_coral_population!(reef_ref, 1, n_target; rng=Xoshiro(7))
             reef_off = new_reef1()
@@ -325,7 +456,7 @@ end
                 n = round(Int, n_target * props[grp])
                 hi = Float64(maximum(edges[grp, :]))
                 expected = Kora._sample_lognormal_bounded(
-                    sd[grp][1], sd[grp][2], 0.0, hi, n, rng_manual
+                    sd[grp, 1], sd[grp, 2], 0.0, hi, n, rng_manual
                 )
                 @test grp_pop(reef_ref, grp) == expected
                 @test grp_pop(reef_off, grp) == expected
@@ -363,7 +494,7 @@ end
                 @test all(d -> 0 < d <= hi, pop_a)
 
                 # Empirical CDF matches the analytic truncated log-normal CDF
-                μ, σ = Float64(sd[grp][1]), Float64(sd[grp][2])
+                μ, σ = Float64(sd[grp, 1]), Float64(sd[grp, 2])
                 phi_hi = Kora.StatsFuns.normcdf((log(hi) - μ) / σ)
                 trunc_cdf(x) = Kora.StatsFuns.normcdf((log(x) - μ) / σ) / phi_hi
                 sorted = sort(Float64.(pop_a))
@@ -378,18 +509,18 @@ end
                 @test !issorted(pop_a)
                 @test sort(pop_a) == sort(
                     Kora._quantile_lognormal_bounded(
-                        sd[grp][1], sd[grp][2], hi, Int64(n), grp
+                        sd[grp, 1], sd[grp, 2], hi, Int64(n), grp
                     )
                 )
                 @test pop_a == Kora._quantile_lognormal_bounded(
-                    sd[grp][1], sd[grp][2], hi, Int64(n), grp
+                    sd[grp, 1], sd[grp, 2], hi, Int64(n), grp
                 )
             end
 
             # Fixed-permutation reproducibility (seed 20250101 + group)
             n1 = round(Int, n_target * props[1])
             hi1 = Float64(maximum(edges[1, :]))
-            asc = sort(Kora._quantile_lognormal_bounded(sd[1][1], sd[1][2], hi1, Int64(n1), 1))
+            asc = sort(Kora._quantile_lognormal_bounded(sd[1, 1], sd[1, 2], hi1, Int64(n1), 1))
             @test grp_pop(reef_a, 1) == asc[randperm(Xoshiro(20250101 + 1), n1)]
 
             # Initial cover is identical across rng seeds, and close to the random
@@ -627,8 +758,8 @@ end
         # 5 location scalers, 2 recruitment parameters
         sd = Kora.size_distribution()
         p23 = [
-            3.0; fill(0.2, 5); [Float64(sd[g][1]) for g in 1:5];
-            [Float64(sd[g][2]) for g in 1:5]; fill(1.0, 5); 0.06; 0.3
+            3.0; fill(0.2, 5); [Float64(sd[g, 1]) for g in 1:5];
+            [Float64(sd[g, 2]) for g in 1:5]; fill(1.0, 5); 0.06; 0.3
         ]
         @test length(p23) == 23
 

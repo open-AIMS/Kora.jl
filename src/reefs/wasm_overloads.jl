@@ -25,9 +25,10 @@ end
 function deploy_corals!(
     reef_state::ReefState, ts::Int64, loc::Int64, n::Int64, grp::Int64, rng::AbstractRNG
 )::Nothing
-    size_dist = size_distribution()[grp]
-    edges = bin_edges()[grp, :]
-    μ_g, σ_g = size_dist
+    n_grps = n_groups(reef_state)
+    sd = size_distribution(n_grps)
+    edges = bin_edges(n_grps)[grp, :]
+    μ_g, σ_g = sd[grp, 1], sd[grp, 2]
     deploy_sample = _sample_lognormal_bounded(
         μ_g, σ_g, 0.0, Float64(maximum(edges)), n, rng
     )
@@ -95,7 +96,7 @@ function update_coral_tolerances!(
     )
     mean_mixed = (wild_mean_t1 * wild_prop_t1) + (deployed_mean_t1 * deployed_prop_t1)
     recruit_mean = breeders(prev_mean_mixed, mean_mixed, h_sq)
-    mature_size = mature_size_thresholds()[grp]
+    mature_size = mature_size_threshold(grp)
     wild_pop_t1 = @inbounds reef_state.wild_population[ts1, loc, grp]
     deployed_pop_t1 = @inbounds reef_state.deployed_population[ts1, loc, grp]
     n_existing_mature =
@@ -108,7 +109,7 @@ function update_coral_tolerances!(
     # blended toward the founder stdev rather than carrying the (possibly
     # narrowed) existing stdev forward unchanged.
     std_prev = @inbounds reef_state.wild_dhw_tolerances[ts1, loc, grp, 2]
-    founder_std = founder_dhw_tolerance_std()[grp]
+    founder_std = founder_dhw_tolerance_std(n_groups(reef_state))[grp]
     new_grp_std = Float32((founder_std * prop) + (std_prev * (1.0 - prop)))
     return update_dhw_tol_std!(reef_state, ts, loc, grp, new_grp_std)
 end
@@ -133,12 +134,16 @@ function initialize_coral_population!(
     rng::AbstractRNG,
     deterministic::Bool
 )::Nothing
-    group_props = Float32[0.1f0, 0.2f0, 0.25f0, 0.2f0, 0.25f0]
-    edges = bin_edges()
-    size_dist_all = size_distribution()
-    for grp in 1:n_groups(reef_state)
+    # Default group split: equal proportions across the reef's groups, matching
+    # the keyword method in ReefState.jl. Tolerance means and size distributions
+    # likewise resolve to reef-derived defaults there and here.
+    n_grps = n_groups(reef_state)
+    group_props = fill(1.0f0 / n_grps, n_grps)
+    edges = bin_edges(n_grps)
+    size_dist_all = size_distribution(n_grps)
+    for grp in 1:n_grps
         n_samples = round(Int, target_pop_size * group_props[grp])
-        mu_g, sigma_g = size_dist_all[grp]
+        mu_g, sigma_g = size_dist_all[grp, 1], size_dist_all[grp, 2]
         hi = Float64(maximum(edges[grp, :]))
         initial_population = if deterministic
             _quantile_lognormal_bounded(mu_g, sigma_g, hi, Int64(n_samples), grp)
@@ -148,15 +153,15 @@ function initialize_coral_population!(
         update_wild_sample!(reef_state, 1, loc, grp, initial_population)
     end
     n_locs2 = size(reef_state.wild_dhw_tolerances, 2)
-    for loc2 in 1:n_locs2
-        reef_state.wild_dhw_tolerances[1, loc2, 1, 1] = 3.751612251
-        reef_state.wild_dhw_tolerances[1, loc2, 2, 1] = 4.081622683
-        reef_state.wild_dhw_tolerances[1, loc2, 3, 1] = 4.487465256
-        reef_state.wild_dhw_tolerances[1, loc2, 4, 1] = 6.165751937
-        reef_state.wild_dhw_tolerances[1, loc2, 5, 1] = 7.153507902
+    # Element-at-a-time loop (no runtime splatting), trim-safe for WasmTarget.
+    tol_means = Vector{Float32}(undef, n_grps)
+    for g in 1:n_grps
+        tol_means[g] = g <= length(_bundled_init_dhw_tol_mean) ?
+            _bundled_init_dhw_tol_mean[g] : _bundled_init_dhw_tol_mean[end]
     end
-    founder_std = founder_dhw_tolerance_std()
-    for loc2 in 1:n_locs2, grp in 1:5
+    founder_std = founder_dhw_tolerance_std(n_grps)
+    for loc2 in 1:n_locs2, grp in 1:n_grps
+        reef_state.wild_dhw_tolerances[1, loc2, grp, 1] = tol_means[grp]
         reef_state.wild_dhw_tolerances[1, loc2, grp, 2] = founder_std[grp]
     end
     return nothing
@@ -174,7 +179,19 @@ function initialize_reef(
     growth_models::AbstractCoralBehavior,
     survival_models::AbstractCoralBehavior
 )::ReefState
-    n_grps = length(TARGET_GROUPS)
+    # Group count follows the models' group count, not the bundled five: the
+    # population/tolerance arrays below are sized to n_grps, so baking models
+    # with fewer (or more) groups than the bundled five stays in bounds.
+    n_grps = length(growth_models.models)
+    n_surv = length(survival_models.models)
+    if n_surv != n_grps
+        throw(
+            ArgumentError(
+                "growth_models has $n_grps groups but survival_models has $n_surv; " *
+                "group counts must match"
+            )
+        )
+    end
     depths_val = 9.0f0
 
     location_scalers = fill(1.0f0, 2, n_locs, n_grps)
@@ -193,6 +210,7 @@ function initialize_reef(
     area_vec = fill(Float32(area), n_locs)
     density_vec = fill(density, n_locs)
 
+    # 5 is a per-m² colony-density scaling constant, not the group count.
     buffer_size = Int64(maximum(area_vec) * maximum(density_vec) * 5)
     reef_state = ReefState(
         wild_population,
@@ -231,9 +249,12 @@ function initialize_reef(
     growth_models::Kora.PolyGrowthModel{Float32},
     survival_models::Kora.PolySurvivalModel{Float32}
 )::ReefState
+    # Derive group labels from the models so the reef is sized to the models'
+    # group count rather than the bundled five.
     Kora.initialize_reef(;
         n_timesteps=Int(n_timesteps), n_locs=Int(n_locs),
         area=area, density=Int(density), depths=depth,
+        group_names=growth_models.names,
         growth_models=growth_models, survival_models=survival_models
     )
 end
@@ -290,8 +311,8 @@ function run_model!(
     carrying_cap = reef_state.carrying_capacity
     total_possible_colonies = carrying_cap .* reef_state.density
 
-    inflection_points = growth_inflection_point()
-    maturity_thresholds = mature_size_thresholds()
+    inflection_points = growth_inflection_point(n_grps)
+    maturity_thresholds = mature_size_thresholds(n_grps)
 
     recruits = Matrix{Vector{Float32}}(undef, n_locs, n_grps)
     for i in eachindex(recruits)

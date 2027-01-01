@@ -43,7 +43,7 @@ function run_model!(
     recruits=0.06f0,
     self_seed=0.3f0,
     deploy_dhw_tol::Float32=0.0f0,
-    founder_dhw_tol_std::Vector{Float32}=founder_dhw_tolerance_std(),
+    founder_dhw_tol_std=founder_dhw_tolerance_std(n_groups(reef_state)),
     h²::Float32=0.3f0,
     rng::AbstractRNG=Random.GLOBAL_RNG
 )::Nothing
@@ -61,7 +61,7 @@ function run_model!(
     recruits=0.06f0,
     self_seed=0.3f0,
     deploy_dhw_tol::Float32=0.0f0,
-    founder_dhw_tol_std::Vector{Float32}=founder_dhw_tolerance_std(),
+    founder_dhw_tol_std=founder_dhw_tolerance_std(n_groups(reef_state)),
     h²::Float32=0.3f0,
     rng::AbstractRNG=Random.GLOBAL_RNG
 )::Nothing
@@ -90,8 +90,8 @@ function run_model!(
 
     # Group modifiers that adjusts when growth slows down as it approaches a
     # proportionate limit relative to available space
-    inflection_points = growth_inflection_point()
-    maturity_thresholds = mature_size_thresholds()
+    inflection_points = growth_inflection_point(n_grps)
+    maturity_thresholds = mature_size_thresholds(n_grps)
 
     recruits = Matrix{Vector{Float32}}(undef, n_locs, n_grps)
     for i in eachindex(recruits)
@@ -458,13 +458,11 @@ function run_model(;
     n_ts=75, n_locs=100, with_dhw=true, area=100.0, pop_density=15.0,
     growth_models=growth_models, survival_models=survival_models
 )
-    sample_size = ceil(Int64, area * pop_density) * 2
     reef_state = initialize_reef(;
         n_timesteps=n_ts,
         n_locs=n_locs,
         area=area,
         density=pop_density,
-        sample_size=sample_size,
         growth_models=growth_models,
         survival_models=survival_models
     )

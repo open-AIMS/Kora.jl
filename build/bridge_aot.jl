@@ -113,10 +113,19 @@ function _kf_write_inner_exc()::Nothing
     return nothing
 end
 
+# Wire/FFI capacity: the fixed-size FFI layouts (deployment volumes, group
+# fractions, size-class weights, tolerance tuples) are sized for the bundled
+# five functional groups. The actual number of groups simulated follows the
+# loaded models (see _n_groups_ref); buffers with fewer groups than capacity
+# leave the trailing slots untouched.
 const _N_GROUPS = Int32(5)
 
 const _growth_ref = Ref{Union{Nothing,Kora.PolyGrowthModel{Float32}}}(nothing)
 const _survival_ref = Ref{Union{Nothing,Kora.PolySurvivalModel{Float32}}}(nothing)
+
+# Number of functional groups in the currently loaded model set; set by
+# kf_load_models. Zero means no models loaded.
+const _n_groups_ref = Ref{Int32}(0)
 
 # Cache DHW so every run batch uses the same climate forcing. Area does NOT
 # invalidate this cache — DHW generation doesn't depend on area, and reef
@@ -180,7 +189,7 @@ const _heritability_ref = Ref{Float32}(0.3f0)
 # Kora.jl's `set_population!`, which dispatches on this width to the Part 5
 # v2 size-class initializer instead of the per-group log-normal one).
 function _build_ensemble_params(
-    area_m2::Float32, init_cover_pct::Float32, n_members::Int
+    area_m2::Float32, init_cover_pct::Float32, n_members::Int, n_grps::Int
 )::Matrix{Float64}
     mean_cov = Float64(Kora.mean_colony_cover_m2())
     target_cover_m2 = (Float64(init_cover_pct) / 100.0) * Float64(area_m2)
@@ -188,18 +197,28 @@ function _build_ensemble_params(
     pop_density = Float64(target_pop) / Float64(area_m2)
 
     size_class = _size_class_ref[]
-    n_rows = size_class === nothing ? 6 : 6 + _N_GROUPS * _N_SIZES
+    # Row layout follows the simulated group count: 6 scalar rows, then N
+    # group proportions, then n_grps * N_SIZES size-class weights.
+    n_rows = size_class === nothing ? 6 : 6 + n_grps * _N_SIZES
     params = Matrix{Float64}(undef, n_rows, n_members)
     params[1, :] .= pop_density
-    fr = collect(Float64.(_group_fraction_ref[]))
-    s = sum(fr)
-    fr = (s > 0 && isfinite(s)) ? fr ./ s : fill(0.2, 5)
-    for g in 1:5
+    fr = Vector{Float64}(undef, n_grps)
+    s = 0.0
+    for g in 1:n_grps
+        fr[g] = Float64(_group_fraction_ref[][g])
+        s += fr[g]
+    end
+    if !(s > 0 && isfinite(s))
+        fill!(fr, 0.2)
+    else
+        fr ./= s
+    end
+    for g in 1:n_grps
         params[1 + g, :] .= fr[g]
     end
     if size_class !== nothing
         sc = collect(Float64.(size_class))
-        for i in 1:(_N_GROUPS * _N_SIZES)
+        for i in 1:(n_grps * _N_SIZES)
             params[6 + i, :] .= sc[i]
         end
     end
@@ -208,13 +227,13 @@ end
 
 # Populate reef_state.deployment_times from the global deployment schedule.
 # All args are concrete scalars — no pointer reads, no dispatch issues.
-function _apply_deployment!(reef::Kora.ReefState, n_ts::Int)::Nothing
+function _apply_deployment!(reef::Kora.ReefState, n_ts::Int, n_grps::Int)::Nothing
     vols = _deploy_vols_ref[]
     start = Int(_deploy_start_ref[])
     cadence = Int(_deploy_cadence_ref[])
     if start >= 1 && cadence >= 1
         for ts::Int in start:cadence:n_ts
-            for grp::Int in 1:5
+            for grp::Int in 1:n_grps
                 reef.deployment_times[ts, 1, grp] = Float32(vols[grp])
             end
         end
@@ -231,8 +250,13 @@ Base.@ccallable function kf_load_models(
         sp = unsafe_string(surv_path)
         gm = Kora.load_models(gp)::Kora.PolyGrowthModel{Float32}
         sm = Kora.load_models(sp)::Kora.PolySurvivalModel{Float32}
+        length(gm.models) == length(sm.models) ||
+            error("growth/survival model group counts differ")
+        length(gm.models) <= Int(_N_GROUPS) ||
+            error("model set exceeds the wire/FFI group capacity of $_N_GROUPS")
         _growth_ref[] = gm
         _survival_ref[] = sm
+        _n_groups_ref[] = Int32(length(gm.models))
         Kora._set_models!(gm, sm)
         _dhw_ref[] = nothing
         _init_n_ts_ref[] = 0
@@ -402,20 +426,28 @@ Base.@ccallable function kf_run_reef(
 
         # Populate deployment schedule from globals set by kf_set_deployment.
         # reset!() does not clear deployment_times, so this persists per ensemble member.
-        _apply_deployment!(reef, n_ts)
+        n_groups = Int(_n_groups_ref[])
+        _apply_deployment!(reef, n_ts, n_groups)
 
         dhw_tol = _deploy_dhw_tol_ref[]
 
         n_members = Int(n_runs)
-        n_groups = Int(_N_GROUPS)
-        ensemble_params = _build_ensemble_params(area_m2, init_cover_pct, n_members)
+        ensemble_params = _build_ensemble_params(area_m2, init_cover_pct, n_members, n_groups)
+
+        # Tolerance means/stds are capacity-5 tuples; slice the first n_groups.
+        tol_mean = Vector{Float64}(undef, n_groups)
+        tol_std = Vector{Float64}(undef, n_groups)
+        for g in 1:n_groups
+            tol_mean[g] = Float64(_init_tol_mean_ref[][g])
+            tol_std[g] = Float64(_init_tol_std_ref[][g])
+        end
 
         @_write_stderr("[kf_run_reef] run_ensemble!\n")
         results = Kora.run_ensemble!(
             reef, dhw_mat, ensemble_params;
             deploy_dhw_tol=dhw_tol,
-            init_dhw_tol_mean=collect(_init_tol_mean_ref[]),
-            init_dhw_tol_std=collect(_init_tol_std_ref[]),
+            init_dhw_tol_mean=tol_mean,
+            init_dhw_tol_std=tol_std,
             h²=_heritability_ref[]
         )
         @_write_stderr("[kf_run_reef] post-processing\n")

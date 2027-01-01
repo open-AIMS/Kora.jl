@@ -64,6 +64,13 @@ using Statistics: quantile
 
 # ---------------------------------------------------------------------------
 # Wire layout constants — must stay in sync with sim-types/src/wire.rs
+#
+# N_GROUPS is the wire *capacity*: every fixed-size wire layout is sized for
+# the bundled five functional groups. The actual number of groups simulated
+# is taken from the loaded models (length(gm.models)); requests and results
+# for fewer groups leave the trailing capacity slots unused (zero-filled in
+# results). Model sets with more groups than the wire capacity are rejected
+# at simulation time.
 # ---------------------------------------------------------------------------
 const N_GROUPS = 5
 const N_SIZES = 7  # Part 5 v2 -- must stay in sync with sim-types/src/results.rs N_SIZES
@@ -228,6 +235,7 @@ end
 # ---------------------------------------------------------------------------
 function _build_ensemble_params(
     area_m2::Float32, init_cover_pct::Float32, n_members::Int,
+    n_grps::Int,
     group_fraction::NTuple{5,Float32},
     size_class_fraction::NTuple{35,Float32}, size_class_active::Bool
 )::Matrix{Float64}
@@ -236,18 +244,28 @@ function _build_ensemble_params(
     target_pop = max(5, ceil(Int64, target_cover_m2 / mean_cov))
     pop_density = Float64(target_pop) / Float64(area_m2)
 
-    n_rows = size_class_active ? 6 + N_GROUPS * N_SIZES : 6
+    # Row layout follows the simulated group count: 6 scalar rows, then N
+    # group proportions, then N_groups * N_SIZES size-class weights.
+    n_rows = size_class_active ? 6 + n_grps * N_SIZES : 6
     params = Matrix{Float64}(undef, n_rows, n_members)
     params[1, :] .= pop_density
-    fr = collect(Float64.(group_fraction))
-    s = sum(fr)
-    fr = (s > 0 && isfinite(s)) ? fr ./ s : fill(0.2, 5)
-    for g in 1:5
+    fr = Vector{Float64}(undef, n_grps)
+    s = 0.0
+    for g in 1:n_grps
+        fr[g] = Float64(group_fraction[g])
+        s += fr[g]
+    end
+    if !(s > 0 && isfinite(s))
+        fill!(fr, 0.2)
+    else
+        fr ./= s
+    end
+    for g in 1:n_grps
         params[1 + g, :] .= fr[g]
     end
     if size_class_active
         sc = collect(Float64.(size_class_fraction))
-        for i in 1:(N_GROUPS * N_SIZES)
+        for i in 1:(n_grps * N_SIZES)
             params[6 + i, :] .= sc[i]
         end
     end
@@ -255,12 +273,12 @@ function _build_ensemble_params(
 end
 
 function _apply_deployment!(
-    reef::Kora.ReefState, n_ts::Int,
+    reef::Kora.ReefState, n_ts::Int, n_grps::Int,
     vols::NTuple{5,UInt32}, start::Int, cadence::Int
 )::Nothing
     if start >= 1 && cadence >= 1
         for ts in start:cadence:n_ts
-            for grp in 1:5
+            for grp in 1:n_grps
                 reef.deployment_times[ts, 1, grp] = Float32(vols[grp])
             end
         end
@@ -296,6 +314,14 @@ function run_simulation(p, rng::AbstractRNG=default_rng())::Vector{UInt8}
     gm = _growth_ref[]
     sm = _survival_ref[]
     (gm === nothing || sm === nothing) && error("models not loaded")
+
+    # The number of functional groups follows the loaded models, not the wire
+    # capacity. Groups beyond the wire capacity cannot be serialised.
+    n_grps = length(gm.models)
+    length(sm.models) == n_grps || error("growth/survival model group counts differ")
+    n_grps <= N_GROUPS || error(
+        "model set has $n_grps groups but the wire layout supports at most $N_GROUPS"
+    )
 
     # Reuse cached DHW unless n_ts or the requested seed changed (same policy
     # as bridge_aot.jl, plus seed-awareness -- kora-server has no separate
@@ -335,19 +361,29 @@ function run_simulation(p, rng::AbstractRNG=default_rng())::Vector{UInt8}
     )
     Kora.initialize_coral_population!(reef; rng=rng)
     _apply_deployment!(
-        reef, n_ts, p.deploy_volumes, Int(p.deploy_start_year), Int(p.deploy_cadence_years)
+        reef, n_ts, n_grps, p.deploy_volumes,
+        Int(p.deploy_start_year), Int(p.deploy_cadence_years)
     )
 
     n_members = 25
     ensemble_params = _build_ensemble_params(
-        p.reef_area_m2, p.init_cover_pct, n_members, p.init_group_fraction,
+        p.reef_area_m2, p.init_cover_pct, n_members, n_grps, p.init_group_fraction,
         p.init_size_class_fraction, p.init_size_class_active != 0
     )
+    # Tolerance means/stds arrive as capacity-5 wire tuples; slice the first
+    # n_grps entries (the client is expected to send meaningful values only
+    # for the groups actually simulated).
+    tol_mean = Vector{Float64}(undef, n_grps)
+    tol_std = Vector{Float64}(undef, n_grps)
+    for g in 1:n_grps
+        tol_mean[g] = Float64(p.init_dhw_tol_mean[g])
+        tol_std[g] = Float64(p.init_dhw_tol_std[g])
+    end
     results = Kora.run_ensemble!(
         reef, dhw_mat, ensemble_params;
         deploy_dhw_tol=p.deploy_dhw_tolerance,
-        init_dhw_tol_mean=collect(p.init_dhw_tol_mean),
-        init_dhw_tol_std=collect(p.init_dhw_tol_std),
+        init_dhw_tol_mean=tol_mean,
+        init_dhw_tol_std=tol_std,
         h²=p.recruit_heritability,
         rng=rng
     )
@@ -358,12 +394,14 @@ function run_simulation(p, rng::AbstractRNG=default_rng())::Vector{UInt8}
 
     # Pre-compute per-group percentiles in one pass to avoid triple iteration.
     # Stored as [timestep, group] Julia matrices for clarity; serialised below
-    # in wire order: all-lower rows, then all-median, then all-upper.
-    lower_mat = Matrix{Float32}(undef, n_ts, N_GROUPS)
-    median_mat = Matrix{Float32}(undef, n_ts, N_GROUPS)
-    upper_mat = Matrix{Float32}(undef, n_ts, N_GROUPS)
+    # in wire order: all-lower rows, then all-median, then all-upper. Only the
+    # simulated groups (1:n_grps) are filled; the wire layout keeps the
+    # capacity-N_GROUPS stride, with unused group slots written as NaN below.
+    lower_mat = fill(NaN32, n_ts, N_GROUPS)
+    median_mat = fill(NaN32, n_ts, N_GROUPS)
+    upper_mat = fill(NaN32, n_ts, N_GROUPS)
 
-    for g in 1:N_GROUPS
+    for g in 1:n_grps
         for t in 1:n_ts
             vals = filter(!isnan, vec(results.group_cover[t, 1, g, :]))
             if isempty(vals)
@@ -382,11 +420,11 @@ function run_simulation(p, rng::AbstractRNG=default_rng())::Vector{UInt8}
     # Wild-population mean DHW tolerance per group per timestep, same percentile
     # pass over ensemble members. results.wild_dhw_tolerances is
     # (n_ts, n_locs, n_groups, 2, n_members) with dim 4 = [mean, std]; take mean.
-    tol_lower_mat = Matrix{Float32}(undef, n_ts, N_GROUPS)
-    tol_median_mat = Matrix{Float32}(undef, n_ts, N_GROUPS)
-    tol_upper_mat = Matrix{Float32}(undef, n_ts, N_GROUPS)
+    tol_lower_mat = fill(NaN32, n_ts, N_GROUPS)
+    tol_median_mat = fill(NaN32, n_ts, N_GROUPS)
+    tol_upper_mat = fill(NaN32, n_ts, N_GROUPS)
 
-    for g in 1:N_GROUPS
+    for g in 1:n_grps
         for t in 1:n_ts
             vals = filter(!isnan, vec(results.wild_dhw_tolerances[t, 1, g, 1, :]))
             if isempty(vals)
@@ -424,7 +462,9 @@ function run_simulation(p, rng::AbstractRNG=default_rng())::Vector{UInt8}
 
     # summary: lower, median, upper — each [[f32; N_GROUPS]; MAX_TIMESTEPS]
     # row-major, i.e. [t=1,g=1..5], [t=2,g=1..5], ..., [t=MAX_TIMESTEPS,g=1..5].
-    # Rows beyond n_ts stay zero.
+    # Rows beyond n_ts stay zero; group slots beyond n_grps stay NaN (the
+    # matrices are pre-filled), preserving the "no data" signal for unused
+    # capacity slots.
     for stat_mat in (lower_mat, median_mat, upper_mat)
         for t in 1:n_ts, g in 1:N_GROUPS
             put_word!(result, word + (t - 1) * N_GROUPS + g - 1, stat_mat[t, g])
