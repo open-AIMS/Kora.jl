@@ -714,3 +714,340 @@ function _wasm_run_ensemble!(
         params=ensemble_params
     )
 end
+
+# ── _wasm_set_population! ─────────────────────────────────────────────────
+# The game's one-year-per-turn path: set the initial population from an
+# ensemble-params column with ensemble-supplied tolerance means/stds. Fully
+# positional (no kwcall, no `length(x)` length-dispatch: the game only ever
+# uses the plain per-group case) — the keyword set_population! in
+# interface.jl stays the general-purpose native entry point.
+
+function _wasm_set_population!(
+    reef_state::ReefState,
+    x::Vector{Float64},
+    tol_mean::Vector{Float32},
+    tol_std::Vector{Float32},
+    rng::AbstractRNG
+)::Nothing
+    n_grps = n_groups(reef_state)
+    pop_density = x[1]
+    total_initial_pop = ceil(
+        Int64, floor(Int64, pop_density) * reef_state.carrying_capacity[1]
+    )
+    proportions = Float32.(x[2:(1 + n_grps)])
+    return initialize_coral_population!(
+        reef_state, 1, total_initial_pop;
+        group_proportions=proportions, init_dhw_tol_mean=tol_mean,
+        init_dhw_tol_std=tol_std, rng=rng
+    )
+end
+
+# ── _wasm_update_coral_tolerances! ─────────────────────────────────────────
+# 8-positional form of update_coral_tolerances! used by the wasm step path:
+# caller supplies has_deployments AND the founder tolerance std (the bundled
+# 7-arg overload silently substitutes the bundled default founder std).
+
+function _wasm_update_coral_tolerances!(
+    reef_state::ReefState,
+    ts::Int64,
+    loc::Int64,
+    grp::Int64,
+    n_recruits::Int64,
+    h_sq::Float32,
+    has_deployed::Bool,
+    founder_std::Vector{Float32}
+)::Nothing
+    if !has_deployed
+        return _update_coral_tolerances_wild_only!(
+            reef_state, ts, loc, grp, n_recruits, h_sq;
+            founder_dhw_tol_std=founder_std
+        )
+    end
+    ts2 = ts - 2
+    if ts2 <= 0
+        ts2 = 1
+    end
+    ts1 = ts - 1
+    if ts1 <= 0
+        ts1 = 1
+    end
+    wild_mean_t2 = @inbounds reef_state.wild_dhw_tolerances[ts2, loc, grp, 1]
+    deployed_mean_t2 = @inbounds reef_state.deployed_dhw_tolerances[ts2, loc, grp, 1]
+    wild_prop_t2, deployed_prop_t2 = calculate_inheritance_proportions(
+        reef_state, ts2, loc, grp
+    )
+    prev_mean_mixed = (wild_mean_t2 * wild_prop_t2) + (deployed_mean_t2 * deployed_prop_t2)
+    wild_mean_t1 = @inbounds reef_state.wild_dhw_tolerances[ts1, loc, grp, 1]
+    deployed_mean_t1 = @inbounds reef_state.deployed_dhw_tolerances[ts1, loc, grp, 1]
+    wild_prop_t1, deployed_prop_t1 = calculate_inheritance_proportions(
+        reef_state, ts1, loc, grp
+    )
+    mean_mixed = (wild_mean_t1 * wild_prop_t1) + (deployed_mean_t1 * deployed_prop_t1)
+    recruit_mean = breeders(prev_mean_mixed, mean_mixed, h_sq)
+    mature_size = mature_size_threshold(grp)
+    wild_pop_t1 = @inbounds reef_state.wild_population[ts1, loc, grp]
+    deployed_pop_t1 = @inbounds reef_state.deployed_population[ts1, loc, grp]
+    n_existing_mature =
+        count(wild_pop_t1 .>= mature_size) + count(deployed_pop_t1 .>= mature_size)
+    prop = n_recruits / (n_recruits + n_existing_mature)
+    new_grp_mean = Float32((recruit_mean * prop) + (mean_mixed * (1.0 - prop)))
+    update_dhw_tol_mean!(reef_state, ts, loc, grp, new_grp_mean)
+
+    std_prev = @inbounds reef_state.wild_dhw_tolerances[ts1, loc, grp, 2]
+    founder_std_grp = @inbounds founder_std[grp]
+    new_grp_std = Float32((founder_std_grp * prop) + (std_prev * (1.0 - prop)))
+    return update_dhw_tol_std!(reef_state, ts, loc, grp, new_grp_std)
+end
+
+# ── _wasm_step! ─────────────────────────────────────────────────────────
+# Trim-safe, positional advance of one timestep for the game loop
+# (one call == one simulated year). Structurally the 6-arg `run_model!`
+# body below — every internal call positional — plus the carried
+# per-step parameters of `StepState` (step.jl) passed explicitly. The
+# caller owns the step counter (`ts`); the reef's timestep arrays are
+# written at slot `ts`. `recruits` is the mutable per-(loc, grp) cache
+# (rows cleared each call, repopulated on settlement); `has_deployed`
+# tracks whether any deployed corals exist yet.
+
+function _wasm_step!(
+    reef_state::ReefState,
+    dhw::Matrix{Float32},
+    ts::Int64,
+    recruits::Matrix{Vector{Float32}},
+    has_deployed::Bool,
+    recruits_rate::Float32,
+    self_seed_rate::Float32,
+    deploy_dhw_tol::Float32,
+    h_sq::Float32,
+    tol_std::Vector{Float32},
+    rng::AbstractRNG
+)::Nothing
+    n_locs::Int64 = n_locations(reef_state)
+    n_grps::Int64 = n_groups(reef_state)
+
+    if ts == 1
+        # ── Deployment at ts=1 (outplanted corals are mature and can
+        # reproduce immediately), then initial bleaching + survival. No
+        # growth at ts=1: growth reads the prior year's cover.
+        @inbounds for loc in 1:n_locs, grp in 1:n_grps
+            if reef_state.deployment_times[1, loc, grp] > 0
+                n_deploy_1 = Int64(reef_state.deployment_times[1, loc, grp])
+                deploy_corals!(reef_state, 1, loc, n_deploy_1, grp, rng)
+                has_deployed = true
+                reef_state.deployed_dhw_tolerances[1, loc, grp, 1] =
+                    deploy_dhw_tol > 0.0f0 ? deploy_dhw_tol : reef_state.wild_dhw_tolerances[1, loc, grp, 1]
+            end
+        end
+
+        depth_coeffs = depth_coefficient.(reef_state.depths)
+        pop_capacity = length(reef_state._pop_buffer)
+        @inbounds for loc in 1:n_locs, grp in 1:n_grps
+            with_recruits = wild_with_recruits(
+                reef_state, 1, loc, grp, recruits[loc, grp], pop_capacity
+            )
+
+            tols = @inbounds Vector{Float32}([
+                reef_state.wild_dhw_tolerances[1, loc, grp, 1],
+                reef_state.wild_dhw_tolerances[1, loc, grp, 2]
+            ])
+            new_mean, new_std, _area_lost = bleaching_mortality!(
+                with_recruits, dhw[1, loc], depth_coeffs[loc], tols, grp
+            )
+            reef_state.wild_dhw_tolerances[1, loc, grp, 1] = new_mean
+            reef_state.wild_dhw_tolerances[1, loc, grp, 2] = new_std
+
+            apply_survival!(reef_state, grp, with_recruits, rng)
+
+            deployed_diams = deployed_population(reef_state, 1, loc, grp)
+            if !isempty(deployed_diams)
+                deployed_diams_copy = copy(deployed_diams)
+                deployed_tols = Vector{Float32}([
+                    reef_state.deployed_dhw_tolerances[1, loc, grp, 1],
+                    reef_state.wild_dhw_tolerances[1, loc, grp, 2]
+                ])
+                deployed_new_mean, _d_std, _d_lost = bleaching_mortality!(
+                    deployed_diams_copy, dhw[1, loc], depth_coeffs[loc], deployed_tols, grp
+                )
+                reef_state.deployed_dhw_tolerances[1, loc, grp, 1] = deployed_new_mean
+                apply_survival!(reef_state, grp, deployed_diams_copy, rng)
+                update_deployed_sample!(
+                    reef_state, 1, loc, grp, compact_positive!(deployed_diams_copy)
+                )
+            end
+
+            update_wild_sample!(reef_state, 1, loc, grp, compact_positive!(with_recruits))
+        end
+        return nothing
+    end
+
+    # ── ts > 1: settlement + tolerance update, deployment blending,
+    # mortality, growth, carrying-capacity rescale. Mirrors run_model!'s
+    # ts-loop body.
+    prev_ts = ts - 1
+    carrying_cap = reef_state.carrying_capacity
+    total_possible_colonies = carrying_cap .* reef_state.density
+    depth_coeffs = depth_coefficient.(reef_state.depths)
+    inflection_points = growth_inflection_point(n_grps)
+    maturity_thresholds = mature_size_thresholds(n_grps)
+    pop_capacity = length(reef_state._pop_buffer)
+
+    @inbounds for i in eachindex(recruits)
+        empty!(recruits[i])
+    end
+
+    total_covers::Vector{Float32} = coral_cover(reef_state, prev_ts)
+
+    @inbounds for loc in 1:n_locs, grp in 1:n_grps
+        prod = larval_production(reef_state, maturity_thresholds, prev_ts, loc, grp)
+        prod = prod * self_seed_rate * recruits_rate
+
+        all_pop = total_population(reef_state, prev_ts, loc)
+        if all_pop < total_possible_colonies[loc]
+            available_space = max(carrying_cap[loc] - total_covers[loc], 0.0)
+            prod = (prod / carrying_cap[loc]) * available_space
+            settlement_prop = min.((available_space * 50), prod)
+            n_loc_recruits = floor(Int64, settlement_prop)
+        else
+            n_loc_recruits = 0
+        end
+
+        if n_loc_recruits > 0
+            recruits[loc, grp] = rand_truncated_normal(
+                rng, 1.5f0, 0.2f0, 0.5f0, 2.5f0, n_loc_recruits
+            )
+            _wasm_update_coral_tolerances!(
+                reef_state, ts, loc, grp, n_loc_recruits, h_sq, has_deployed, tol_std
+            )
+        else
+            # No recruits: carry the previous tolerance forward unchanged
+            reef_state.wild_dhw_tolerances[ts, loc, grp, 1] =
+                reef_state.wild_dhw_tolerances[prev_ts, loc, grp, 1]
+            reef_state.wild_dhw_tolerances[ts, loc, grp, 2] =
+                reef_state.wild_dhw_tolerances[prev_ts, loc, grp, 2]
+        end
+
+        # Deployment blending: the mean carries forward; new deployments mix in
+        if reef_state.deployment_times[ts, loc, grp] > 0
+            n_deploy = Int64(reef_state.deployment_times[ts, loc, grp])
+            n_existing = length(deployed_population(reef_state, prev_ts, loc, grp))
+            reef_state.deployed_dhw_tolerances[ts, loc, grp, 1] =
+                reef_state.deployed_dhw_tolerances[prev_ts, loc, grp, 1]
+            if n_deploy > 0
+                new_deploy_mean = deploy_dhw_tol > 0.0f0 ? deploy_dhw_tol : reef_state.wild_dhw_tolerances[ts, loc, grp, 1]
+                total_n = n_deploy + n_existing
+                if total_n > 0
+                    reef_state.deployed_dhw_tolerances[ts, loc, grp, 1] = Float32(
+                        (new_deploy_mean * n_deploy +
+                         reef_state.deployed_dhw_tolerances[prev_ts, loc, grp, 1] * n_existing) /
+                        total_n
+                    )
+                else
+                    reef_state.deployed_dhw_tolerances[ts, loc, grp, 1] = new_deploy_mean
+                end
+            end
+            deploy_corals!(reef_state, ts, loc, n_deploy, grp, rng)
+            has_deployed = true
+        else
+            reef_state.deployed_dhw_tolerances[ts, loc, grp, 1] =
+                reef_state.deployed_dhw_tolerances[prev_ts, loc, grp, 1]
+        end
+    end
+
+    # ── Mortality: bleaching then background, wild and deployed pools
+    @inbounds for loc in 1:n_locs, grp in 1:n_grps
+        with_recruits = wild_with_recruits(
+            reef_state, prev_ts, loc, grp, recruits[loc, grp], pop_capacity
+        )
+
+        tols = @inbounds Vector{Float32}([
+            reef_state.wild_dhw_tolerances[ts, loc, grp, 1],
+            reef_state.wild_dhw_tolerances[ts, loc, grp, 2]
+        ])
+        new_mean, new_std, _area_lost = bleaching_mortality!(
+            with_recruits, dhw[ts, loc], depth_coeffs[loc], tols, grp
+        )
+        reef_state.wild_dhw_tolerances[ts, loc, grp, 1] = new_mean
+        reef_state.wild_dhw_tolerances[ts, loc, grp, 2] = new_std
+
+        apply_survival!(reef_state, grp, with_recruits, rng)
+
+        prev_deployed_diams = deployed_population(reef_state, prev_ts, loc, grp)
+        fresh_deployed_diams = deployed_population(reef_state, ts, loc, grp)
+        if !isempty(prev_deployed_diams) || !isempty(fresh_deployed_diams)
+            deployed_diams_copy = vcat(prev_deployed_diams, fresh_deployed_diams)
+            deployed_tols = Vector{Float32}([
+                reef_state.deployed_dhw_tolerances[ts, loc, grp, 1],
+                reef_state.wild_dhw_tolerances[ts, loc, grp, 2]
+            ])
+            deployed_new_mean, _d_std, _d_lost = bleaching_mortality!(
+                deployed_diams_copy, dhw[ts, loc], depth_coeffs[loc], deployed_tols, grp
+            )
+            reef_state.deployed_dhw_tolerances[ts, loc, grp, 1] = deployed_new_mean
+            apply_survival!(reef_state, grp, deployed_diams_copy, rng)
+            update_deployed_sample!(
+                reef_state, ts, loc, grp, compact_positive!(deployed_diams_copy)
+            )
+        end
+
+        update_wild_sample!(reef_state, ts, loc, grp, compact_positive!(with_recruits))
+    end
+
+    # ── Growth + carrying-capacity rescale
+    total_covers = coral_cover(reef_state, ts)
+    cover_proportions = total_covers ./ carrying_cap
+
+    any_above = false
+    @inbounds for v in cover_proportions
+        if v > 0.85f0
+            any_above = true
+            break
+        end
+    end
+    if any_above
+        # Near-capacity: refresh cover proportions after each group so
+        # fast-growing groups consume space before slower ones.
+        @inbounds for grp in 1:n_grps
+            apply_growth!(
+                reef_state, grp, inflection_points[grp],
+                reef_state.wild_population[ts, :, grp], cover_proportions
+            )
+            total_covers = coral_cover(reef_state, ts)
+            cover_proportions = total_covers ./ carrying_cap
+
+            apply_growth!(
+                reef_state, grp, inflection_points[grp],
+                reef_state.deployed_population[ts, :, grp], cover_proportions
+            )
+            total_covers = coral_cover(reef_state, ts)
+            cover_proportions = total_covers ./ carrying_cap
+        end
+    else
+        @inbounds for grp in 1:n_grps
+            apply_growth!(
+                reef_state, grp, inflection_points[grp],
+                reef_state.wild_population[ts, :, grp], cover_proportions
+            )
+            apply_growth!(
+                reef_state, grp, inflection_points[grp],
+                reef_state.deployed_population[ts, :, grp], cover_proportions
+            )
+        end
+    end
+
+    # Sigmoid space_constraint can still allow small within-step overshoot:
+    # scale diameters at any location that exceeded K (cover ∝ d², so scale
+    # d by sqrt(K/C)); the margin absorbs Float32 summation rounding.
+    total_covers = coral_cover(reef_state, ts)
+    @inbounds for loc in 1:n_locs
+        if total_covers[loc] > carrying_cap[loc]
+            scale = sqrt(carrying_cap[loc] / total_covers[loc])
+            scale *= 1.0f0 - 8.0f0 * eps(Float32)
+            @inbounds for grp in 1:n_grps
+                reef_state.wild_population[ts, loc, grp] .*= scale
+                reef_state.deployed_population[ts, loc, grp] .*= scale
+            end
+        end
+    end
+
+    return nothing
+end
