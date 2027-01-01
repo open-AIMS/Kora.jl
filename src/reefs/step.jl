@@ -308,9 +308,19 @@ function step!(state::StepState, dhw::Matrix{Float32}; rng::AbstractRNG)::Int
                 state.recruits[loc, grp] = rand_truncated_normal(
                     rng, 1.5f0, 0.2f0, 0.5f0, 2.5f0, n_loc_recruits
                 )
-                update_coral_tolerances!(
-                    reef, ts, loc, grp, n_loc_recruits, state.h_sq, state.has_deployments
-                )
+                if state.has_deployments
+                    update_coral_tolerances!(
+                        reef, ts, loc, grp, n_loc_recruits;
+                        h²=state.h_sq,
+                        founder_dhw_tol_std=state.tol_std,
+                        has_deployments=true
+                    )
+                else
+                    _update_coral_tolerances_wild_only!(
+                        reef, ts, loc, grp, n_loc_recruits, state.h_sq;
+                        founder_dhw_tol_std=state.tol_std
+                    )
+                end
             else
                 # No recruits: carry the previous tolerance forward unchanged
                 reef.wild_dhw_tolerances[ts, loc, grp, 1] =
