@@ -331,7 +331,7 @@ function run_model!(
             n_deploy_1 = Int64(reef_state.deployment_times[1, loc, grp])
             deploy_corals!(reef_state, 1, loc, n_deploy_1, grp, rng)
             has_deployed = true
-            new_mean_1 = deploy_dhw_tol > 0.0f0 ? deploy_dhw_tol : reef_state.wild_dhw_tolerances[1, loc, grp, 1]
+            new_mean_1 = reef_state.wild_dhw_tolerances[1, loc, grp, 1] + deploy_dhw_tol
             reef_state.deployed_dhw_tolerances[1, loc, grp, 1] = new_mean_1
         end
     end
@@ -439,7 +439,7 @@ function run_model!(
             if reef_state.deployment_times[ts, loc, grp] > 0
                 n_deploy = Int64(reef_state.deployment_times[ts, loc, grp])
                 n_existing = length(deployed_population(reef_state, prev_ts, loc, grp))
-                new_deploy_mean = deploy_dhw_tol > 0.0f0 ? deploy_dhw_tol : reef_state.wild_dhw_tolerances[ts, loc, grp, 1]
+                new_deploy_mean = reef_state.wild_dhw_tolerances[ts, loc, grp, 1] + deploy_dhw_tol
                 deploy_corals!(reef_state, ts, loc, n_deploy, grp, rng)
                 has_deployed = true
                 # Population-size-weighted blend with the surviving deployed
@@ -835,7 +835,7 @@ function _wasm_step!(
                 deploy_corals!(reef_state, 1, loc, n_deploy_1, grp, rng)
                 has_deployed = true
                 reef_state.deployed_dhw_tolerances[1, loc, grp, 1] =
-                    deploy_dhw_tol > 0.0f0 ? deploy_dhw_tol : reef_state.wild_dhw_tolerances[1, loc, grp, 1]
+                    reef_state.wild_dhw_tolerances[1, loc, grp, 1] + deploy_dhw_tol
             end
         end
 
@@ -933,7 +933,7 @@ function _wasm_step!(
             reef_state.deployed_dhw_tolerances[ts, loc, grp, 1] =
                 reef_state.deployed_dhw_tolerances[prev_ts, loc, grp, 1]
             if n_deploy > 0
-                new_deploy_mean = deploy_dhw_tol > 0.0f0 ? deploy_dhw_tol : reef_state.wild_dhw_tolerances[ts, loc, grp, 1]
+                new_deploy_mean = reef_state.wild_dhw_tolerances[ts, loc, grp, 1] + deploy_dhw_tol
                 total_n = n_deploy + n_existing
                 if total_n > 0
                     reef_state.deployed_dhw_tolerances[ts, loc, grp, 1] = Float32(
