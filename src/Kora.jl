@@ -94,7 +94,10 @@ export
     set_population!,
     run_model,
     run_model!,
-    run_ensemble!
+    run_ensemble!,
+    StepState,
+    init_step_state!,
+    step!
 
 export
     load_models,
@@ -158,6 +161,25 @@ global survival_models::Union{Nothing,PolySurvivalModel} = nothing
     _params = zeros(Float64, 16, 1)
     _params[2:6, 1] .= 0.2  # group proportions must sum to 1.0
     run_ensemble!(_reef2, _env, _params; rng=Xoshiro(1))
+
+    # Reduced-group path — compile the non-bundled-group-count method
+    # instantiations (e.g. the 3 functional groups used by fitted model sets)
+    # as well. Built from the bundled models so precompilation stays offline.
+    _gm3 = PolyGrowthModel(_gm.names[1:3], _gm.models[1:3], _gm.performance)
+    _sm3 = PolySurvivalModel(_sm.names[1:3], _sm.models[1:3], _sm.performance)
+    _reef3 = initialize_reef(;
+        n_timesteps=50,
+        n_locs=20,
+        density=20,
+        area=90.0,
+        growth_models=_gm3,
+        survival_models=_sm3
+    )
+    initialize_coral_population!(_reef3; rng=Xoshiro(1))
+    run_model!(_reef3, _env; rng=Xoshiro(1))
+    _params3 = zeros(Float64, 6 + 2 * 3 + 3 + 2, 1)
+    _params3[2:4, 1] .= 1 / 3  # group proportions must sum to 1.0
+    run_ensemble!(_reef3, _env, _params3; rng=Xoshiro(1))
 
     # Ensemble path — extended (scalers + recruitment), 16 + n_groups + 2 = 23 rows
     _params_ext = zeros(Float64, 23, 1)

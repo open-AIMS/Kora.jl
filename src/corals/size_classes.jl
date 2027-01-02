@@ -9,55 +9,110 @@ const _mature_size_thresholds = (
     5.0f0   # Large massives
 )
 
+# Maturity threshold (cm) applied to functional groups beyond the five bundled
+# ones. All bundled groups share the same value, so this is the natural default.
+const _default_mature_size_threshold = 5.0f0
+
 """
-    mature_size_thresholds()::Vector{Float32}
+    mature_size_thresholds(n_groups=length(_mature_size_thresholds))::Vector{Float32}
 
 Returns the minimum diameter (cm) at which corals in each functional group become 
 reproductive.
+
+For reef systems with more functional groups than the bundled five, groups
+beyond the fifth use `_default_mature_size_threshold`.
 """
-function mature_size_thresholds()::Vector{Float32}
-    return Float32[_mature_size_thresholds...]
+function mature_size_thresholds(n_groups::Int=length(_mature_size_thresholds))::Vector{Float32}
+    # Element-at-a-time loop (no runtime splatting), trim-safe for WasmTarget.
+    n_bundled = length(_mature_size_thresholds)
+    out = Vector{Float32}(undef, n_groups)
+    for g in 1:n_groups
+        out[g] = g <= n_bundled ? _mature_size_thresholds[g] : _default_mature_size_threshold
+    end
+    return out
 end
 
 """
     mature_size_threshold(grp::Int64)::Float32
 
 Allocation-free lookup of the maturity size threshold (cm) for a single functional group.
+Groups beyond the bundled five use `_default_mature_size_threshold`.
+
 See also [`mature_size_thresholds`](@ref).
 """
-@inline mature_size_threshold(grp::Int64)::Float32 = _mature_size_thresholds[grp]
+@inline function mature_size_threshold(grp::Int64)::Float32
+    return grp <= length(_mature_size_thresholds) ?
+        _mature_size_thresholds[grp] : _default_mature_size_threshold
+end
+
+# Founder tolerance std (DHW) applied to functional groups beyond the five
+# bundled ones: the largest bundled value, the most conservative (widest) spread.
+const _default_founder_dhw_tolerance_std = 5.538122776f0
 
 """
-    founder_dhw_tolerance_std()::Vector{Float32}
+    founder_dhw_tolerance_std(n_groups=length(_larval_a))::Vector{Float32}
 
 Returns the standard deviation of DHW tolerance for each functional group's founding
 (unselected) population, derived from ecoRRAP observations. Used both to seed the
 initial wild population's tolerance spread and as the reference spread that new
 recruits draw from — selection (bleaching mortality) narrows a population's tolerance
 spread; recruitment from a wider gene pool is what restores it.
+
+For reef systems with more functional groups than the bundled five, groups beyond
+the fifth use `_default_founder_dhw_tolerance_std`.
 """
-function founder_dhw_tolerance_std()::Vector{Float32}
-    return Float32[
+function founder_dhw_tolerance_std(n_groups=5)::Vector{Float32}
+    bundled = (
         2.904433676f0,  # Tabular Acropora
         3.159922076f0,  # Corymbose Acropora
         3.474118416f0,  # branching non-Acropora
         4.773419097f0,  # Small massives and encrusting
         5.538122776f0   # Large massives
-    ]
+    )
+    # Element-at-a-time loop (no runtime splatting), trim-safe for WasmTarget.
+    n_bundled = length(bundled)
+    out = Vector{Float32}(undef, n_groups)
+    for g in 1:n_groups
+        out[g] = g <= n_bundled ? bundled[g] : _default_founder_dhw_tolerance_std
+    end
+    return out
 end
 
-"""
-    bin_edges()::Matrix{Float32}
+# Default diameter bin edges (cm) for functional groups beyond the five bundled
+# ones: the two bundled massive-coral rows, which share these edges.
+const _default_bin_edges = (2.5f0, 5.0f0, 7.5f0, 10.0f0, 20.0f0, 40.0f0, 50.0f0, 100.0f0)
 
-Helper function defining coral colony diameter bin edges in centimeters.
 """
-function bin_edges()::Matrix{Float32}
-    m = Matrix{Float32}(undef, 5, 8)
-    m[1, :] .= (2.5f0, 7.5f0, 12.5f0, 25.0f0, 50.0f0, 80.0f0, 120.0f0, 160.0f0)
-    m[2, :] .= (2.5f0, 7.5f0, 12.5f0, 20.0f0, 30.0f0, 60.0f0, 100.0f0, 150.0f0)
-    m[3, :] .= (2.5f0, 7.5f0, 12.5f0, 20.0f0, 30.0f0, 40.0f0, 50.0f0, 60.0f0)
-    m[4, :] .= (2.5f0, 5.0f0, 7.5f0, 10.0f0, 20.0f0, 40.0f0, 50.0f0, 100.0f0)
-    m[5, :] .= (2.5f0, 5.0f0, 7.5f0, 10.0f0, 20.0f0, 40.0f0, 50.0f0, 100.0f0)
+    bin_edges(n_groups=length(_default_bin_edges))::Matrix{Float32}
+
+Helper function defining coral colony diameter bin edges in centimeters, one row
+per functional group.
+
+For reef systems with more functional groups than the bundled five, groups beyond
+the fifth use `_default_bin_edges`.
+"""
+function bin_edges(n_groups=5)::Matrix{Float32}
+    bundled = (
+        (2.5f0, 7.5f0, 12.5f0, 25.0f0, 50.0f0, 80.0f0, 120.0f0, 160.0f0),  # Tabular Acropora
+        (2.5f0, 7.5f0, 12.5f0, 20.0f0, 30.0f0, 60.0f0, 100.0f0, 150.0f0),  # Corymbose Acropora
+        (2.5f0, 7.5f0, 12.5f0, 20.0f0, 30.0f0, 40.0f0, 50.0f0, 60.0f0),    # branching non-Acropora
+        (2.5f0, 5.0f0, 7.5f0, 10.0f0, 20.0f0, 40.0f0, 50.0f0, 100.0f0),    # Small massives and encrusting
+        (2.5f0, 5.0f0, 7.5f0, 10.0f0, 20.0f0, 40.0f0, 50.0f0, 100.0f0)     # Large massives
+    )
+    n_bundled = length(bundled)
+    n_groups <= n_bundled && return Float32[bundled[g][b] for g in 1:n_groups, b in 1:8]
+    m = Matrix{Float32}(undef, n_groups, 8)
+    fill!(m, 0.0f0)
+    for g in 1:n_bundled
+        for b in 1:8
+            m[g, b] = bundled[g][b]
+        end
+    end
+    if n_groups > n_bundled
+        for g in (n_bundled + 1):n_groups, b in 1:8
+            m[g, b] = _default_bin_edges[b]
+        end
+    end
     return m
 end
 

@@ -1,8 +1,8 @@
 # This file is machine-generated - editing it directly is not advised
 
-julia_version = "1.13.4"
+julia_version = "1.13.3"
 manifest_format = "2.1"
-project_hash = "3816e3080f38bf2c35d7319f050f455fd33e544c"
+project_hash = "c4a10ee3dbae91096a509c9219bd38abe14cc679"
 
 [[deps.AbstractFFTs]]
 deps = ["LinearAlgebra"]
@@ -490,9 +490,9 @@ version = "0.6.13"
 
 [[deps.Kora]]
 deps = ["Bootstrap", "CSV", "CurveFit", "DataFrames", "Dates", "DimensionalData", "DiskArrays", "Distributions", "Interpolations", "JSON", "JlrsCore", "KernelDensity", "Missings", "OrderedCollections", "Polynomials", "PrecompileSignatures", "PrecompileTools", "Printf", "Random", "Statistics", "StatsBase", "StatsFuns"]
-path = ".."
+path = "/home/user/workspaces/Kora.jl"
 uuid = "63f594c6-e77c-4cfd-819e-df68f57e9897"
-version = "1.5.1"
+version = "1.5.2"
 
     [deps.Kora.extensions]
     ArrowExt = "Arrow"
@@ -600,7 +600,7 @@ weakdeps = ["Adapt"]
 [[deps.OpenBLAS_jll]]
 deps = ["Artifacts", "CompilerSupportLibraries_jll", "Libdl"]
 uuid = "4536629a-c528-5b80-bd46-f80d51c5b363"
-version = "0.3.30+1"
+version = "0.3.30+0"
 
 [[deps.OpenLibm_jll]]
 deps = ["Artifacts", "CompilerSupportLibraries_jll", "Libdl"]
